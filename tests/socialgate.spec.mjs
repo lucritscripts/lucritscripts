@@ -93,6 +93,8 @@ async function visitor() {
     localStorage.setItem("lucrit:socialtest", "1");
     window.__lucritNoAdTag = true;
     window.__lucritSocialWait = 400;
+    window.__lucritWatchMs = 2000;
+    window.__lucritYtEmbedBase = "/tests/fixtures/ytfake.html?v=";
     window.__opened = [];
     window.open = (u) => { window.__opened.push(String(u)); return {}; };
   });
@@ -106,18 +108,62 @@ async function visitor() {
   await page.locator('#unlock [data-ufl="go"]').click();
   const gate = page.locator("[data-socialgate]");
   await gate.locator("[data-task]").first().waitFor();
-  check("pressing the step first shows the three tasks", await gate.locator("[data-task]").count() === 3);
+  check("pressing the step first shows the four tasks", await gate.locator("[data-task]").count() === 4);
   check("…and Continue is locked until they're done", await gate.locator("[data-socialgo]").isDisabled());
   check("still on the site (not sent to LootLabs yet)", page.url().startsWith(AT));
-  for (const t of ["discord", "subscribe", "like"]) await gate.locator(`[data-socialtask="${t}"]`).click();
+
+  // One at a time: starting a second task resets the one that was running.
+  await gate.locator('[data-socialtask="discord"]').click();
+  await page.waitForTimeout(150);
+  await gate.locator('[data-socialtask="subscribe"]').click();
+  check("starting a 2nd task resets the running one", (await gate.locator('[data-socialtask="discord"]').textContent()) === "Join Discord"
+    && /Checking/.test(await gate.locator('[data-socialtask="subscribe"]').textContent()));
+  check("…and says so", /One step at a time — “Join our Discord” was reset/.test(await gate.innerText()));
+  // The page ticks every half second, so wait for the result rather than a fixed pause.
+  const doneSoon = async (id) => {
+    const t0 = Date.now(); let txt = "";
+    while (Date.now() - t0 < 4000) { txt = await gate.locator(`[data-socialtask="${id}"]`).textContent(); if (txt === "Done ✓") break; await page.waitForTimeout(100); }
+    return txt;
+  };
+  const subTxt = await doneSoon("subscribe");
+  check("the new one still finishes", subTxt === "Done ✓", subTxt);
+  for (const t of ["discord", "like"]) {
+    await gate.locator(`[data-socialtask="${t}"]`).click();
+    check(`${t}: a task doesn't count the moment it's clicked`, /Checking/.test(await gate.locator(`[data-socialtask="${t}"]`).textContent()));
+    const txt = await doneSoon(t);
+    check(`${t}: counts after the wait`, txt === "Done ✓", txt);
+  }
   const opened = await page.evaluate(() => window.__opened);
   check("Join Discord opens the invite", opened.includes(INVITE), opened.join(" "));
   check("Subscribe opens the channel with the subscribe prompt", opened.includes("https://www.youtube.com/@LucritScripts?sub_confirmation=1"));
   check("Like opens the video", opened.includes("https://www.youtube.com/watch?v=abcDEF12345"));
-  check("a task doesn't count the moment it's clicked", await gate.locator("[data-socialgo]").isDisabled());
+  check("the three tab tasks are done", await gate.locator("text=Done ✓").count() === 3);
+  check("Continue still locked: the video isn't watched yet", await gate.locator("[data-socialgo]").isDisabled());
+
+  // Watch it here: the video plays on this page; only playing time counts.
+  check("the player is hidden until Watch is pressed", !(await gate.locator("[data-watchbox]").isVisible()));
+  await gate.locator('[data-socialtask="watch"]').click();
+  check("Watch shows the video on the page", await gate.locator("[data-watchframe]").isVisible());
+  const src = await gate.locator("[data-watchframe]").getAttribute("src");
+  check("…the latest video, with the player API on", /v=abcDEF12345/.test(src) && /enablejsapi=1/.test(src) && /origin=/.test(src), src);
+  const player = page.frameLocator("[data-watchframe]");
+  await player.locator("#play").waitFor();
+  await page.waitForTimeout(800);
+  check("nothing counts before play is pressed", (await gate.locator("[data-watchtext]").textContent()).includes("Press play"), await gate.locator("[data-watchtext]").textContent());
+  await player.locator("#play").click();
+  await page.waitForTimeout(900);
+  await player.locator("#pause").click();
+  await page.waitForTimeout(200);
+  const w1 = await gate.locator("[data-watchbar]").evaluate((n) => parseFloat(n.style.width));
   await page.waitForTimeout(1200);
-  check("after a moment away they all count", await gate.locator("text=Done ✓").count() === 3);
-  check("Continue unlocks", !(await gate.locator("[data-socialgo]").isDisabled()));
+  const w2 = await gate.locator("[data-watchbar]").evaluate((n) => parseFloat(n.style.width));
+  check("playing counts", w1 > 20, String(w1));
+  check("paused: the timer stops", Math.abs(w2 - w1) < 1 && /Paused/.test(await gate.locator("[data-watchtext]").textContent()), `${w1} → ${w2}`);
+  check("…and Continue stays locked", await gate.locator("[data-socialgo]").isDisabled());
+  await player.locator("#play").click();
+  const wt = await doneSoon("watch");
+  check("after enough playing time the watch step is done", wt === "Done ✓", wt);
+  check("all four done: Continue unlocks", !(await gate.locator("[data-socialgo]").isDisabled()));
   await Promise.all([page.waitForURL(/loot-link\.com/, { timeout: 8000 }).catch(() => {}), gate.locator("[data-socialgo]").click()]);
   check("Continue goes on to LootLabs", /loot-link\.com/.test(page.url()), page.url());
 
@@ -144,7 +190,7 @@ async function visitor() {
   await page.locator('#unlock [data-ufl="go"]').waitFor();
   await page.locator('#unlock [data-ufl="go"]').click();
   await page.locator("[data-socialgate] [data-task]").first().waitFor({ timeout: 5000 }).catch(() => {});
-  check("a new unlock asks again (every unlock)", await page.locator("[data-socialgate] [data-task]").count() === 3);
+  check("a new unlock asks again (every unlock)", await page.locator("[data-socialgate] [data-task]").count() === 4);
   await page.locator("[data-socialcancel]").click();
   check("Cancel closes it and stays here", await page.locator("[data-socialgate]").count() === 0 && page.url().startsWith(AT));
   await ctx.close();
