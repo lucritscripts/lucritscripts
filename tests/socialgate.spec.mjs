@@ -110,6 +110,11 @@ async function visitor() {
   await gate.locator("[data-task]").first().waitFor();
   check("pressing the step first shows the four tasks", await gate.locator("[data-task]").count() === 4);
   check("…and Continue is locked until they're done", await gate.locator("[data-socialgo]").isDisabled());
+  const iconBg = (id) => gate.locator(`[data-task="${id}"] [data-icon]`).evaluate((n) => getComputedStyle(n).backgroundColor);
+  check("Discord row is purple", (await iconBg("discord")) === "rgb(88, 101, 242)", await iconBg("discord"));
+  const reds = await Promise.all(["subscribe", "like", "watch"].map(iconBg));
+  check("the three YouTube rows are red", reds.every((c) => c === "rgb(229, 37, 42)"), reds.join(" "));
+  check("each row has its own icon", JSON.stringify(await gate.locator("[data-icon]").evaluateAll((ns) => ns.map((n) => n.dataset.icon))) === JSON.stringify(["chat", "bell", "thumb", "play"]));
   check("still on the site (not sent to LootLabs yet)", page.url().startsWith(AT));
 
   // One at a time: starting a second task resets the one that was running.
