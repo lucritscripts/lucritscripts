@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><title>fake player</title>
+<!-- Stands in for the YouTube embed in tests: speaks the same postMessage
+     protocol (listening → onReady, onStateChange 1/2, pauseVideo command). -->
+<body style="margin:0;background:#111;color:#fff;font:14px sans-serif">
+<button id="play">play</button> <button id="pause">pause</button> <span id="st">unstarted</span>
+<script>
+  const send = (o) => parent.postMessage(JSON.stringify(o), "*");
+  const set = (s) => { document.getElementById("st").textContent = String(s); send({ event: "onStateChange", info: s }); };
+  addEventListener("message", (e) => {
+    let d; try { d = JSON.parse(e.data); } catch { return; }
+    if (d.event === "listening") send({ event: "onReady", info: null });
+    if (d.event === "command" && d.func === "pauseVideo") set(2);
+  });
+  document.getElementById("play").onclick = () => set(1);
+  document.getElementById("pause").onclick = () => set(2);
+</script>
