@@ -320,6 +320,10 @@
       doc, setDoc, getDoc
     } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
     import { createAdGate, sponsorTransfer } from "/assets/js/adgate.js";
+    // Join the Discord, subscribe, like the video — before checkpoint one,
+    // every time (socialgate.js; links set in /admin → Unlock tasks).
+    import { socialGate, loadSocial } from "/assets/js/socialgate.js";
+    loadSocial();
 
     // Once both checkpoints are done, "Get Your Key" first asks for a few
     // presses that each open one sponsor tab; then the next press makes the key
@@ -486,8 +490,8 @@
         stepNote.textContent = linkvertiseOn
           ? 'Pick LootLabs or Linkvertise — two quick steps either way, then your key.'
           : 'Finish the LootLabs page and you\'ll come straight back here for checkpoint two.';
-        finishBtn.onclick = () => { localStorage.setItem(VIA_KEY, 'lootlabs'); sponsorTransfer('LootLabs').go(STEP_LINKS[0]); };
-        if (linkvertiseOn) { lvBtn.hidden = false; lvBtn.disabled = false; lvBtn.textContent = 'Get Key with Linkvertise'; lvBtn.onclick = () => lvGo(1); }
+        finishBtn.onclick = () => socialGate({ sponsor: 'LootLabs', onContinue: () => { localStorage.setItem(VIA_KEY, 'lootlabs'); sponsorTransfer('LootLabs').go(STEP_LINKS[0]); } });
+        if (linkvertiseOn) { lvBtn.hidden = false; lvBtn.disabled = false; lvBtn.textContent = 'Get Key with Linkvertise'; lvBtn.onclick = () => socialGate({ sponsor: 'Linkvertise', onContinue: () => lvGo(1) }); }
       } else if (STEP === 1) {
         messageText.textContent = 'Final Checkpoint';
         stepNote.textContent = 'Checkpoint one done ✓ — one more and your key is ready.';

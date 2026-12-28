@@ -6124,6 +6124,8 @@ const ROUTES = {
   "POST /api/getkey/mine": handleMyKeyPut,
   "POST /api/getkey/progress": handleGetKeyProgress,
   "POST /api/csp": handleCspReport,
+  "GET  /api/admin/social": handleAdminSocialGet,
+  "POST /api/admin/social": handleAdminSocialSet,
   "GET /api/admin/csp": handleAdminCsp,
   "POST /api/scripts": handleScriptPublish,
   "POST /api/unlock/start": handleUnlockStart,
@@ -6150,6 +6152,8 @@ const ROUTES = {
   "POST /api/human": handleHuman,
   "GET  /api/config": async (_request, env) => ok({
     data: {
+      // Join Discord / Subscribe / Like before the sponsor steps (Dec 2026).
+      social: await socialTasks(env),
       googleClientId: env.GOOGLE_CLIENT_ID || "",
       turnstileSiteKey: env.TURNSTILE_SITE_KEY || "",
       resetEmail: Boolean(env.RESEND_API_KEY),
@@ -6218,6 +6222,61 @@ const NOINDEX = [/^\/admin\/?$/, /^\/dashboard(\/|$)/, /^\/unlock\//];
  * opening them in place. 'unsafe-inline' and 'unsafe-eval' stay out of
  * script-src either way.
  */
+/**
+ * Social steps before LootLabs / Linkvertise (28 Dec 2026): "make it so the
+ * person has to join the Discord, subscribe, and like a video before it goes
+ * to Linkvertise or LootLabs". The owner sets the YouTube channel and video in
+ * /admin → Unlock tasks; the Discord invite is DISCORD_INVITE as everywhere
+ * else. Kept in the cache table under one key with a ten-year life (it is a
+ * setting, not a cache entry). A task with no link is simply not shown.
+ *
+ * These can't be verified — YouTube doesn't tell a website who subscribed or
+ * liked — so the page asks for them; it doesn't check them.
+ */
+const SOCIAL_KEY = "cfg:social";
+const TEN_YEARS = 10 * 365 * 86400;
+function youtubeUrl(v, kind) {
+  let u;
+  try { u = new URL(String(v || "").trim()); } catch { return ""; }
+  if (u.protocol !== "https:") return "";
+  const host = u.hostname.replace(/^(www|m)\./, "");
+  if (host === "youtu.be") return kind === "video" && /^\/[\w-]{6,}$/.test(u.pathname) ? `https://youtu.be${u.pathname}` : "";
+  if (host !== "youtube.com") return "";
+  if (kind === "video") {
+    const id = u.searchParams.get("v") || (u.pathname.match(/^\/(?:shorts|live)\/([\w-]{6,})/) || [])[1];
+    return id && /^[\w-]{6,}$/.test(id) ? `https://www.youtube.com/watch?v=${id}` : "";
+  }
+  const m = u.pathname.match(/^\/(@[\w.-]{2,}|channel\/[\w-]{10,}|c\/[\w.-]{2,}|user\/[\w.-]{2,})\/?$/);
+  return m ? `https://www.youtube.com/${m[1]}` : "";
+}
+async function socialTasks(env) {
+  const saved = (await cacheGet(env, SOCIAL_KEY)) || {};
+  return {
+    discord: discordInvite(env) || "",
+    youtubeChannel: youtubeUrl(saved.youtubeChannel, "channel"),
+    youtubeVideo: youtubeUrl(saved.youtubeVideo, "video"),
+    on: saved.on !== false,
+  };
+}
+async function handleAdminSocialGet(request, env) {
+  const admin = await requireAdmin(request, env);
+  if (admin instanceof Response) return admin;
+  return ok({ data: await socialTasks(env) });
+}
+async function handleAdminSocialSet(request, env) {
+  const admin = await requireAdmin(request, env);
+  if (admin instanceof Response) return admin;
+  const body = await request.json().catch(() => ({}));
+  const chRaw = String(body.youtubeChannel || "").trim(), vRaw = String(body.youtubeVideo || "").trim();
+  const youtubeChannel = youtubeUrl(chRaw, "channel"), youtubeVideo = youtubeUrl(vRaw, "video");
+  if (chRaw && !youtubeChannel) return bad(400, "That channel link doesn't look like a YouTube channel (youtube.com/@name).");
+  if (vRaw && !youtubeVideo) return bad(400, "That video link doesn't look like a YouTube video (youtube.com/watch?v=… or youtu.be/…).");
+  const on = body.on !== false;
+  await cachePut(env, SOCIAL_KEY, { youtubeChannel, youtubeVideo, on }, TEN_YEARS);
+  await adminLog(env, "Unlock tasks updated", "", `${on ? "on" : "off"} · ${youtubeChannel || "no channel"} · ${youtubeVideo || "no video"}`);
+  return ok({ data: await socialTasks(env) });
+}
+
 const STRICT_PATHS = /^\/(admin|dashboard|unlock)(\/|$)/;
 function adsCsp(html, path) {
   if (STRICT_PATHS.test(path)) return html;
