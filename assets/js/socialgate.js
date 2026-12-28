@@ -62,23 +62,47 @@ export function videoId(url) {
 function tasksFrom(c) {
   if (!c || c.on === false) return [];
   const t = [];
-  if (c.discord) t.push({ id: "discord", kind: "tab", icon: "💬", title: "Join our Discord", sub: "Daily scripts, keys and updates", href: c.discord, cta: "Join Discord" });
+  if (c.discord) t.push({ id: "discord", kind: "tab", theme: "discord", icon: "chat", title: "Join our Discord", sub: "Daily scripts, keys and updates", href: c.discord, cta: "Join Discord" });
   if (c.youtubeChannel) {
     const sub = c.youtubeChannel + (c.youtubeChannel.includes("?") ? "&" : "?") + "sub_confirmation=1";
-    t.push({ id: "subscribe", kind: "tab", icon: "🔔", title: "Subscribe on YouTube", sub: "Hit Subscribe on the channel", href: sub, cta: "Subscribe" });
+    t.push({ id: "subscribe", kind: "tab", theme: "yt", icon: "bell", title: "Subscribe on YouTube", sub: "Hit Subscribe on the channel", href: sub, cta: "Subscribe" });
   }
   // The newest upload (or the pinned video); if that couldn't be looked up,
   // the channel's videos page, so the Like step never disappears.
   const video = c.youtubeVideo || (c.youtubeChannel ? c.youtubeChannel.replace(/\/+$/, "") + "/videos" : "");
-  if (video) t.push({ id: "like", kind: "tab", icon: "👍", title: c.youtubeVideo ? "Like this video" : "Like our newest video", sub: "Open it and tap the like button", href: video, cta: "Like video" });
+  if (video) t.push({ id: "like", kind: "tab", theme: "yt", icon: "thumb", title: c.youtubeVideo ? "Like this video" : "Like our newest video", sub: "Open it and tap the like button", href: video, cta: "Like video" });
   const vid = videoId(c.youtubeVideo);
-  if (vid) t.push({ id: "watch", kind: "watch", icon: "▶️", title: "Watch our latest video", sub: `Watch ${Math.round(WATCH_MS / 1000)} seconds here — pausing pauses the timer`, vid, cta: "Watch here" });
+  if (vid) t.push({ id: "watch", kind: "watch", theme: "yt", icon: "play", title: "Watch our latest video", sub: `Watch ${Math.round(WATCH_MS / 1000)} seconds here — pausing pauses the timer`, vid, cta: "Watch here" });
   return t;
 }
 
 /** True when there is something to ask. Sync once loaded. */
 export function socialNeeded() {
   return cfg ? tasksFrom(cfg).length > 0 : true;
+}
+
+// Row colours (28 Dec: "make the Discord one purple, all the YouTube ones
+// red"). The icons are simple generic glyphs drawn here (chat bubble, bell,
+// thumbs up, play), not the companies' logos.
+const THEMES = {
+  discord: { main: "#5865F2", tint: "rgba(88,101,242,.16)", line: "rgba(88,101,242,.45)" },
+  yt: { main: "#E5252A", tint: "rgba(229,37,42,.14)", line: "rgba(229,37,42,.42)" },
+};
+const ICONS = {
+  chat: '<svg viewBox="0 0 24 24" width="22" height="22" fill="#fff" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm4 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm4 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm4 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" width="22" height="22" fill="#fff" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2z"/></svg>',
+  thumb: '<svg viewBox="0 0 24 24" width="22" height="22" fill="#fff" aria-hidden="true"><path d="M2 10h4v11H2zM8 21h9.2a2 2 0 0 0 1.96-1.6l1.6-8A2 2 0 0 0 18.8 9H14l.9-4.3a1.7 1.7 0 0 0-3-1.4L8 9v12z"/></svg>',
+  play: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="#fff" stroke-width="2"/><path d="M10 8l6 4-6 4z" fill="#fff"/></svg>',
+};
+const rowCss = (t) => S.row + (THEMES[t.theme] ? `;background:${THEMES[t.theme].tint};border-color:${THEMES[t.theme].line}` : "");
+const btnCss = (t) => S.btn + (THEMES[t.theme] ? `;background:${THEMES[t.theme].main}` : "");
+const waitCss = (t) => S.btn + `;background:${THEMES[t.theme] ? THEMES[t.theme].tint : "rgba(61,155,255,.35)"};border:1px solid ${THEMES[t.theme] ? THEMES[t.theme].line : "transparent"};cursor:default`;
+function iconEl(t) {
+  const n = document.createElement("div");
+  n.style.cssText = S.icon + (THEMES[t.theme] ? `;background:${THEMES[t.theme].main}` : "");
+  n.innerHTML = ICONS[t.icon] || "";
+  n.dataset.icon = t.icon;
+  return n;
 }
 
 const S = {
@@ -104,7 +128,7 @@ const S = {
   frameWrap: "position:relative;width:100%;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#000",
   frame: "position:absolute;inset:0;width:100%;height:100%;border:0",
   barOuter: "margin:8px 0 4px;height:8px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden",
-  barInner: "height:100%;width:0;background:#48e5ff;transition:width .4s linear",
+  barInner: "height:100%;width:0;background:#E5252A;transition:width .4s linear",
   watchNote: "margin:0;font-size:.8rem;color:rgba(238,243,251,.7)",
   go: "display:block;width:100%;margin:8px 0 0;border:0;border-radius:999px;padding:13px 16px;" +
     "font:800 .95rem Inter,system-ui,sans-serif;color:#05060a;background:#ffc94d;cursor:pointer",
@@ -146,7 +170,7 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
   // would restart the video).
   const head = el("div"), noteEl = el("p", S.note), list = el("div"), goWrap = el("div");
   noteEl.hidden = true;
-  let watchRow = null, watchBtn = null, watchBox = null, bar = null, watchText = null, frame = null;
+  let watchTask = null, watchRow = null, watchBtn = null, watchBox = null, bar = null, watchText = null, frame = null;
 
   const running = () => {
     for (const t of tasks) {
@@ -195,19 +219,19 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
     for (const t of tasks) {
       if (t.kind !== "tab") continue;
       const st = state[t.id] || {};
-      const row = el("div", S.row);
+      const row = el("div", rowCss(t));
       row.dataset.task = t.id;
-      row.append(el("div", S.icon, t.icon));
+      row.append(iconEl(t));
       const text = el("div", S.text);
       text.append(el("p", S.t, t.title), el("p", S.s, t.sub));
       row.append(text);
-      const b = el("button", S.btn);
+      const b = el("button", btnCss(t));
       b.type = "button";
       b.dataset.socialtask = t.id;
       if (st.done) { b.style.cssText = S.btn + ";" + S.btnDone; b.textContent = "Done ✓"; }
       else if (st.opened) {
         const left = Math.max(0, Math.ceil((st.opened + WAIT_MS - Date.now()) / 1000));
-        b.style.cssText = S.btn + ";" + S.btnWait;
+        b.style.cssText = waitCss(t);
         b.textContent = left ? `Checking… ${left}s` : "Come back ✓";
       } else b.textContent = t.cta;
       row.append(b);
@@ -217,8 +241,8 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
     if (watchRow) {
       const left = Math.max(0, Math.ceil((WATCH_MS - watch.ms) / 1000));
       if (watch.done) { watchBtn.style.cssText = S.btn + ";" + S.btnDone; watchBtn.textContent = "Done ✓"; }
-      else if (watch.started) { watchBtn.style.cssText = S.btn + ";" + S.btnWait; watchBtn.textContent = `${left}s left`; }
-      else { watchBtn.style.cssText = S.btn; watchBtn.textContent = "Watch here"; }
+      else if (watch.started) { watchBtn.style.cssText = waitCss(watchTask); watchBtn.textContent = `${left}s left`; }
+      else { watchBtn.style.cssText = btnCss(watchTask); watchBtn.textContent = "Watch here"; }
       watchBox.hidden = !watch.started && !watch.done;
       bar.style.width = `${Math.min(100, (watch.ms / WATCH_MS) * 100)}%`;
       watchText.textContent = watch.done ? "Watched ✓"
@@ -240,13 +264,14 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
   }
 
   function buildWatch(t) {
-    watchRow = el("div", S.row);
+    watchTask = t;
+    watchRow = el("div", rowCss(t));
     watchRow.dataset.task = t.id;
-    watchRow.append(el("div", S.icon, t.icon));
+    watchRow.append(iconEl(t));
     const text = el("div", S.text);
     text.append(el("p", S.t, t.title), el("p", S.s, t.sub));
     watchRow.append(text);
-    watchBtn = el("button", S.btn, t.cta);
+    watchBtn = el("button", btnCss(t), t.cta);
     watchBtn.type = "button";
     watchBtn.dataset.socialtask = t.id;
     watchRow.append(watchBtn);
