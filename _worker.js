@@ -6249,12 +6249,46 @@ function youtubeUrl(v, kind) {
   const m = u.pathname.match(/^\/(@[\w.-]{2,}|channel\/[\w-]{10,}|c\/[\w.-]{2,}|user\/[\w.-]{2,})\/?$/);
   return m ? `https://www.youtube.com/${m[1]}` : "";
 }
+// The Lucrit Scripts channel (the owner's, signed in on their Chrome). Used
+// when no other channel is set, so Subscribe and Like always show.
+const DEFAULT_YT_CHANNEL = "https://www.youtube.com/@LucritScripts";
+const DEFAULT_YT_CHANNEL_ID = "UC95F5VA_tCwKr4PXAreG-NQ";
+
+/**
+ * The channel's newest upload, from YouTube's public feed, kept for an hour,
+ * so "Like this video" always points at the latest one without anyone
+ * updating a link. A failed lookup is remembered for 10 minutes.
+ */
+async function latestVideo(env, channelId) {
+  if (!channelId) return "";
+  const key = "ytlatest:" + channelId;
+  const hit = await cacheGet(env, key);
+  if (hit && typeof hit.v === "string") return hit.v;
+  let v = "";
+  try {
+    const res = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`,
+      { signal: AbortSignal.timeout(5000) });
+    if (res.ok) {
+      const id = ((await res.text()).match(/<yt:videoId>([\w-]{6,})<\/yt:videoId>/) || [])[1];
+      if (id) v = `https://www.youtube.com/watch?v=${id}`;
+    }
+  } catch { /* keep "" */ }
+  await cachePut(env, key, { v }, v ? 3600 : 600);
+  return v;
+}
+
 async function socialTasks(env) {
   const saved = (await cacheGet(env, SOCIAL_KEY)) || {};
+  const youtubeChannel = youtubeUrl(saved.youtubeChannel, "channel") || DEFAULT_YT_CHANNEL;
+  const channelId = (youtubeChannel.match(/\/channel\/(UC[\w-]{20,})/) || [])[1]
+    || (youtubeChannel === DEFAULT_YT_CHANNEL ? DEFAULT_YT_CHANNEL_ID : "");
+  const pinned = youtubeUrl(saved.youtubeVideo, "video");
+  const youtubeVideo = pinned || await latestVideo(env, channelId);
   return {
     discord: discordInvite(env) || "",
-    youtubeChannel: youtubeUrl(saved.youtubeChannel, "channel"),
-    youtubeVideo: youtubeUrl(saved.youtubeVideo, "video"),
+    youtubeChannel,
+    youtubeVideo,
+    videoAuto: !pinned,
     on: saved.on !== false,
   };
 }
