@@ -126,6 +126,30 @@ export function createAdminPage({ onChanged } = {}) {
     return panel();
   }
 
+  /**
+   * Unlock tasks (Dec 2026): what visitors are asked to do before the first
+   * LootLabs / Linkvertise step — join the Discord, subscribe to the channel,
+   * like the video. A blank link leaves that task out.
+   */
+  function socialPanel(d = {}) {
+    return `
+      <form class="adm__social" data-socialform style="display:grid;gap:12px;max-width:620px;margin-top:14px">
+        <p class="muted" style="margin:0">Before the first LootLabs or Linkvertise step of every unlock (scripts, executors, Get Key),
+          visitors are asked to do these. Each opens in a new tab. YouTube can't tell the site who subscribed or liked,
+          so it asks; it can't check.</p>
+        <label class="field"><span>Discord invite</span>
+          <input class="library__input" value="${esc(d.discord || "")}" disabled>
+          <small class="muted">From the DISCORD_INVITE setting in Cloudflare.</small></label>
+        <label class="field"><span>YouTube channel to subscribe to</span>
+          <input class="library__input" name="youtubeChannel" placeholder="https://www.youtube.com/@yourchannel" value="${esc(d.youtubeChannel || "")}"></label>
+        <label class="field"><span>YouTube video to like</span>
+          <input class="library__input" name="youtubeVideo" placeholder="https://www.youtube.com/watch?v=…" value="${esc(d.youtubeVideo || "")}"></label>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="on" ${d.on === false ? "" : "checked"}>
+          Ask visitors to do these before the sponsor step</label>
+        <div><button class="btn btn--primary" type="submit">Save</button></div>
+      </form>`;
+  }
+
   function lockScreen(title, detail, actions = "") {
     sheet.body.innerHTML = `
       <header class="sheet__head">
@@ -177,6 +201,7 @@ export function createAdminPage({ onChanged } = {}) {
       : tab === "keys" ? await listKeys().then((data) => ({ ok: true, data }), (e) => ({ ok: false, error: e.message }))
       : tab === "executors" ? await get("/api/admin/executors")
       : tab === "queue" ? await get("/api/admin/discord/queue")
+      : tab === "social" ? await get("/api/admin/social")
       : await get("/api/admin/reports");
 
     if (rows.status === 423) return passcodeScreen();
@@ -208,12 +233,12 @@ export function createAdminPage({ onChanged } = {}) {
 
       <nav class="tabs" role="tablist">
         ${[["users", "Accounts"], ["scripts", "Scripts"], ["executors", "Executors"],
-           ["queue", "Discord queue"], ["reports", "Reports"], ["keys", "Keys"], ["activity", "Activity"]]
+           ["queue", "Discord queue"], ["reports", "Reports"], ["keys", "Keys"], ["social", "Unlock tasks"], ["activity", "Activity"]]
           .map(([id, label]) => `<button class="tab${tab === id ? " is-on" : ""}"
             data-admintab="${id}" role="tab">${label}</button>`).join("")}
       </nav>
 
-      ${tab === "reports" || tab === "executors" || tab === "queue" || tab === "activity" || tab === "keys" ? "" : `
+      ${tab === "reports" || tab === "executors" || tab === "queue" || tab === "activity" || tab === "keys" || tab === "social" ? "" : `
         <div class="library__search" style="margin:14px 0">
           <input class="library__input" type="search" data-adminq
                  placeholder="${tab === "users" ? "Search name or email" : "Search title, author or game"}"
@@ -229,6 +254,7 @@ export function createAdminPage({ onChanged } = {}) {
         : tab === "queue" ? queuePanel(rows.data, rows.configured)
         : tab === "activity" ? activityPanel(rows.data)
         : tab === "keys" ? keysPanel(rows.data)
+        : tab === "social" ? socialPanel(rows.data)
         : !rows.data.length ? `<p class="muted">Nothing here${tab === "scripts" && filter !== "all" ? " for this filter" : ""}.</p>`
         : tab === "users" ? usersTable(rows.data)
         : tab === "scripts" ? scriptsTable(rows.data)
@@ -787,6 +813,20 @@ export function createAdminPage({ onChanged } = {}) {
   });
 
   sheet.body.addEventListener("submit", async (e) => {
+    const sform = e.target.closest("[data-socialform]");
+    if (sform) {
+      e.preventDefault();
+      const btn = sform.querySelector("button[type=submit]");
+      btn.disabled = true; btn.textContent = "Saving…";
+      const res = await send("/api/admin/social", "POST", {
+        youtubeChannel: sform.youtubeChannel.value, youtubeVideo: sform.youtubeVideo.value, on: sform.on.checked,
+      });
+      if (res.status === 423) return passcodeScreen();
+      toast(res.ok ? "Unlock tasks saved ✓" : (res.error || "Couldn't save that."), res.ok ? "ok" : "warn");
+      if (res.ok) return panel();
+      btn.disabled = false; btn.textContent = "Save";
+      return;
+    }
     // Two forms live in this sheet now. The publish form is handled first and
     // returns, so the passcode branch below can keep assuming it owns the
     // event rather than growing a nested conditional.

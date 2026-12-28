@@ -14,6 +14,7 @@ import { createOverlay, esc, toast } from "./pages.js";
 import { safeImageSrc } from "./safe.js";
 import { savedFlow, rememberFlow, startFlow, getFlow, goFlow, checkFlow } from "./library-api.js";
 import { sponsorTransfer } from "./adgate.js";
+import { socialGate, loadSocial } from "./socialgate.js";
 
 // The LootLabs site tag (publisher 1247178), the same one the SMH key pages
 // carried. Loaded only once someone is on an unlock page, never site-wide.
@@ -40,6 +41,7 @@ export function createUnlockFlowPage({ onDone, onExit } = {}) {
   let message = "";
   let run = 0;            // bumps on every open, so a stale check loop stops
   let provider = "lootlabs";   // which sponsor this page is running: /unlock/<provider>
+  let socialDone = false;      // this unlock already did Discord / subscribe / like
 
   function stepsHtml() {
     const total = flow?.total || 2;
@@ -177,6 +179,32 @@ export function createUnlockFlowPage({ onDone, onExit } = {}) {
     }
     if (act === "retry" && flow) { run++; state = "ready"; message = ""; render(); return; }
     if (act === "go" && flow && state === "ready") {
+      // Before the first sponsor step of every unlock: join the Discord,
+      // subscribe, like the video (socialgate.js). The Continue press there
+      // runs the step, so the sponsor tab still opens from a click.
+      // Remembered per unlock (this flow), so coming back from an unfinished
+      // step 1 doesn't ask a second time; a new unlock asks again.
+      const key = "lucrit:social:" + flow.flowId;
+      let seen = socialDone;
+      try { seen = seen || sessionStorage.getItem(key) === "1"; } catch { /* storage blocked */ }
+      if ((flow.step || 1) === 1 && !seen) {
+        socialGate({
+          sponsor: NAMES[provider],
+          onContinue: () => {
+            socialDone = true;
+            try { sessionStorage.setItem(key, "1"); } catch { /* fine */ }
+            goNow();
+          },
+        });
+        return;
+      }
+      goNow();
+    }
+  });
+
+  async function goNow() {
+    if (!(flow && state === "ready")) return;
+    {
       // One sponsor tab on the press, then a 5-second transfer screen (adgate.js).
       const transfer = sponsorTransfer(NAMES[provider]);
       state = "going"; render();
@@ -189,7 +217,7 @@ export function createUnlockFlowPage({ onDone, onExit } = {}) {
       }
       transfer.go(res.data.url);
     }
-  });
+  }
 
   return {
     /**
@@ -198,6 +226,8 @@ export function createUnlockFlowPage({ onDone, onExit } = {}) {
      */
     async open({ scriptId = "", provider: via = "lootlabs" } = {}) {
       const myRun = ++run;
+      socialDone = false;      // every unlock asks again
+      loadSocial();
       provider = via === "linkvertise" ? "linkvertise" : "lootlabs";
       flow = null; state = "loading"; message = "";
       sheet.open(); render();
