@@ -12,7 +12,13 @@ const { check, done } = counter();
 
 const realFetch = globalThis.fetch;
 let lockers = 0;
+let feedCalls = 0;
 globalThis.fetch = async (url, init = {}) => {
+  if (String(url).startsWith("https://www.youtube.com/feeds/videos.xml")) {
+    feedCalls++;
+    return new Response(`<feed><entry><yt:videoId>NEWEST12345</yt:videoId></entry><entry><yt:videoId>OLDER123456</yt:videoId></entry></feed>`,
+      { status: 200, headers: { "Content-Type": "application/xml" } });
+  }
   if (String(url).startsWith("https://creators.lootlabs.gg/")) {
     lockers++;
     return new Response(JSON.stringify({ type: "created", message: [{ loot_url: `https://loot-link.com/s?L${lockers}` }] }),
@@ -42,7 +48,10 @@ const call = async (method, path, body, cookie) => {
 console.log("Settings (/admin → Unlock tasks)");
 let r = await call("GET", "/api/config");
 check("config carries the Discord invite for the steps", r.json?.data?.social?.discord === INVITE, JSON.stringify(r.json?.data?.social));
-check("…and no YouTube links until they're set", !r.json.data.social.youtubeChannel && !r.json.data.social.youtubeVideo);
+check("with nothing set: the Lucrit Scripts channel", r.json.data.social.youtubeChannel === "https://www.youtube.com/@LucritScripts", r.json.data.social.youtubeChannel);
+check("…and its newest upload to like, looked up automatically", r.json.data.social.youtubeVideo === "https://www.youtube.com/watch?v=NEWEST12345" && r.json.data.social.videoAuto === true, r.json.data.social.youtubeVideo);
+await call("GET", "/api/config");
+check("…the lookup is cached, not done on every page", feedCalls === 1, String(feedCalls));
 r = await call("POST", "/api/admin/social", { youtubeChannel: "https://www.youtube.com/@x" });
 check("only staff can set them", r.status === 423, String(r.status));
 const staff = (await call("POST", "/api/admin/unlock", { derived: derive("open-sesame") })).cookie;
@@ -54,7 +63,10 @@ r = await call("POST", "/api/admin/social", { youtubeChannel: "https://m.youtube
 check("valid links are saved, tidied", r.json?.data?.youtubeChannel === "https://www.youtube.com/@LucritScripts"
   && r.json?.data?.youtubeVideo === "https://www.youtube.com/watch?v=abcDEF12345", JSON.stringify(r.json?.data));
 r = await call("GET", "/api/config");
-check("…and served to the site", r.json.data.social.youtubeChannel === "https://www.youtube.com/@LucritScripts" && r.json.data.social.on === true);
+check("…and served to the site (a pinned video wins over the newest)", r.json.data.social.youtubeChannel === "https://www.youtube.com/@LucritScripts"
+  && r.json.data.social.youtubeVideo === "https://www.youtube.com/watch?v=abcDEF12345" && r.json.data.social.videoAuto === false && r.json.data.social.on === true);
+const src = (await import("node:fs")).readFileSync(new URL("../assets/js/socialgate.js", import.meta.url), "utf8");
+check("each task waits 15 seconds", /\|\| 15000;/.test(src));
 
 console.log("\nThe unlock page");
 const server = await serve(worker, env, PORT);
