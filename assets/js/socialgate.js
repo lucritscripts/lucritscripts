@@ -3,25 +3,41 @@
 // "Make it so the person has to join the Discord, subscribe, and like a video
 // before it goes to Linkvertise or LootLabs." Before every unlock's first
 // LootLabs / Linkvertise step (a script, an executor, Get Key), a screen asks
-// for three things, each a button that opens the link in a new tab:
+// for four things:
 //
-//   1. Join our Discord          → the invite (DISCORD_INVITE)
-//   2. Subscribe on YouTube      → the channel, with the subscribe prompt
-//   3. Like this video           → the video
+//   1. Join our Discord          → the invite (DISCORD_INVITE), new tab
+//   2. Subscribe on YouTube      → the channel, with the subscribe prompt, new tab
+//   3. Like this video           → the newest upload (or a pinned one), new tab
+//   4. Watch it here             → the same video, embedded on this page; it
+//                                  counts 30 seconds of PLAYING time — paused,
+//                                  buffering, ended or the tab hidden, the timer
+//                                  stops ("they have to watch it for 30 secs; if
+//                                  they pause it, the timer pauses").
 //
-// A task counts as done once its tab was opened and the visitor has been away
-// for 15 seconds and come back ("the wait time should be 15 secs per task"). YouTube and Discord don't tell a website
-// who subscribed, liked or joined, so this asks; it can't check. The links
-// come from /api/config (social), set in /admin → Unlock tasks. A task without
-// a link is left out, and with none at all the screen is skipped.
+// A new-tab task counts once its tab was opened, 15 seconds have passed and the
+// visitor is back here ("the wait time should be 15 secs per task").
+//
+// One task at a time ("it can't do two tasks at a time — it automatically
+// cancels the one with the lowest time"): starting a task while another is
+// still running resets the one that was already running (the one with the
+// least time left) and says so.
+//
+// YouTube and Discord don't tell a website who subscribed, liked or joined, so
+// tasks 1–3 ask; they can't check. Task 4 is measured from the player itself.
+// The links come from /api/config (social), set in /admin → Unlock tasks.
 //
 // Used from the app (unlockflow.js) and from the standalone /getkey page, so it
 // carries its own styles (CSSOM, allowed by both pages' CSP) and needs nothing
-// else from the app.
+// else from the app. The player talks to this page through YouTube's embed
+// postMessage protocol, so no YouTube script runs in the page itself — only the
+// iframe (frame-src lists www.youtube.com).
 
-// Time away on a task before it counts (tests shorten it).
+// Time away on a new-tab task before it counts (tests shorten it).
 const WAIT_MS = (typeof window !== "undefined" && Number(window.__lucritSocialWait)) || 15000;
+// Seconds of actual playing the watch task needs (tests shorten it).
+const WATCH_MS = (typeof window !== "undefined" && Number(window.__lucritWatchMs)) || 30000;
 const FALLBACK_DISCORD = "https://discord.gg/u5mCFs3T4W";
+const EMBED_BASE = () => (typeof window !== "undefined" && window.__lucritYtEmbedBase) || "https://www.youtube.com/embed/";
 
 let cfg = null, asking = null;
 /** The links, fetched once per page. Call early so the first press needn't wait. */
@@ -36,22 +52,31 @@ export function loadSocial() {
   return asking;
 }
 
+/** The 11-character id from a watch?v= / youtu.be / shorts link, or "". */
+export function videoId(url) {
+  const s = String(url || "");
+  const m = s.match(/[?&]v=([\w-]{6,})/) || s.match(/youtu\.be\/([\w-]{6,})/) || s.match(/\/(?:shorts|embed|live)\/([\w-]{6,})/);
+  return m ? m[1] : "";
+}
+
 function tasksFrom(c) {
   if (!c || c.on === false) return [];
   const t = [];
-  if (c.discord) t.push({ id: "discord", icon: "💬", title: "Join our Discord", sub: "Daily scripts, keys and updates", href: c.discord, cta: "Join Discord" });
+  if (c.discord) t.push({ id: "discord", kind: "tab", icon: "💬", title: "Join our Discord", sub: "Daily scripts, keys and updates", href: c.discord, cta: "Join Discord" });
   if (c.youtubeChannel) {
     const sub = c.youtubeChannel + (c.youtubeChannel.includes("?") ? "&" : "?") + "sub_confirmation=1";
-    t.push({ id: "subscribe", icon: "🔔", title: "Subscribe on YouTube", sub: "Hit Subscribe on the channel", href: sub, cta: "Subscribe" });
+    t.push({ id: "subscribe", kind: "tab", icon: "🔔", title: "Subscribe on YouTube", sub: "Hit Subscribe on the channel", href: sub, cta: "Subscribe" });
   }
   // The newest upload (or the pinned video); if that couldn't be looked up,
   // the channel's videos page, so the Like step never disappears.
   const video = c.youtubeVideo || (c.youtubeChannel ? c.youtubeChannel.replace(/\/+$/, "") + "/videos" : "");
-  if (video) t.push({ id: "like", icon: "👍", title: c.youtubeVideo ? "Like this video" : "Like our newest video", sub: "Open it and tap the like button", href: video, cta: "Like video" });
+  if (video) t.push({ id: "like", kind: "tab", icon: "👍", title: c.youtubeVideo ? "Like this video" : "Like our newest video", sub: "Open it and tap the like button", href: video, cta: "Like video" });
+  const vid = videoId(c.youtubeVideo);
+  if (vid) t.push({ id: "watch", kind: "watch", icon: "▶️", title: "Watch our latest video", sub: `Watch ${Math.round(WATCH_MS / 1000)} seconds here — pausing pauses the timer`, vid, cta: "Watch here" });
   return t;
 }
 
-/** True when there is nothing to ask (no links, or switched off). Sync once loaded. */
+/** True when there is something to ask. Sync once loaded. */
 export function socialNeeded() {
   return cfg ? tasksFrom(cfg).length > 0 : true;
 }
@@ -59,11 +84,12 @@ export function socialNeeded() {
 const S = {
   scrim: "position:fixed;inset:0;z-index:2147482000;display:grid;place-items:center;padding:16px;" +
     "background:rgba(3,5,10,.88);font:500 15px/1.45 Inter,system-ui,sans-serif;color:#eef3fb",
-  card: "width:min(440px,100%);max-height:calc(100vh - 32px);overflow:auto;background:#0b1020;" +
+  card: "width:min(460px,100%);max-height:calc(100vh - 32px);overflow:auto;background:#0b1020;" +
     "border:1px solid rgba(120,160,230,.22);border-radius:18px;padding:22px 20px 18px;box-shadow:0 20px 60px rgba(0,0,0,.5)",
   kicker: "margin:0 0 4px;font-size:.72rem;letter-spacing:.16em;text-transform:uppercase;color:#48e5ff",
   h: "margin:0 0 6px;font-size:1.3rem;font-weight:800;line-height:1.2",
-  p: "margin:0 0 16px;color:rgba(238,243,251,.7);font-size:.9rem",
+  p: "margin:0 0 14px;color:rgba(238,243,251,.7);font-size:.9rem",
+  note: "margin:0 0 12px;padding:9px 12px;border-radius:10px;background:rgba(255,201,77,.12);color:#ffd977;font-size:.84rem;font-weight:600",
   row: "display:flex;align-items:center;gap:12px;padding:12px;margin:0 0 10px;border-radius:14px;" +
     "background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08)",
   icon: "flex:none;width:38px;height:38px;border-radius:10px;display:grid;place-items:center;font-size:1.2rem;background:rgba(61,155,255,.14)",
@@ -74,11 +100,19 @@ const S = {
     "color:#fff;background:#3d9bff;min-width:96px",
   btnWait: "background:rgba(61,155,255,.35);cursor:default",
   btnDone: "background:#1fbf75",
+  watchBox: "margin:-4px 0 10px;padding:0 0 10px",
+  frameWrap: "position:relative;width:100%;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#000",
+  frame: "position:absolute;inset:0;width:100%;height:100%;border:0",
+  barOuter: "margin:8px 0 4px;height:8px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden",
+  barInner: "height:100%;width:0;background:#48e5ff;transition:width .4s linear",
+  watchNote: "margin:0;font-size:.8rem;color:rgba(238,243,251,.7)",
   go: "display:block;width:100%;margin:8px 0 0;border:0;border-radius:999px;padding:13px 16px;" +
     "font:800 .95rem Inter,system-ui,sans-serif;color:#05060a;background:#ffc94d;cursor:pointer",
   goOff: "opacity:.45;cursor:not-allowed",
   close: "display:block;margin:12px auto 0;background:none;border:0;color:rgba(238,243,251,.55);font:600 .8rem Inter,system-ui,sans-serif;cursor:pointer",
 };
+
+const el = (tag, css, text) => { const n = document.createElement(tag); if (css) n.style.cssText = css; if (text != null) n.textContent = text; return n; };
 
 /**
  * Shows the tasks, then calls onContinue() from inside the Continue press (a
@@ -93,41 +127,81 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
   }
   if (cfg && !tasksFrom(cfg).length) { onContinue?.(); return; }
 
-  const scrim = document.createElement("div");
-  scrim.style.cssText = S.scrim;
+  const scrim = el("div", S.scrim);
   scrim.setAttribute("role", "dialog");
   scrim.setAttribute("aria-modal", "true");
   scrim.dataset.socialgate = "";
-  const card = document.createElement("div");
-  card.style.cssText = S.card;
+  const card = el("div", S.card);
   scrim.appendChild(card);
   document.body.appendChild(scrim);
 
-  const state = {};          // id → { opened: ms, done: bool }
+  // id → { opened, done } for new-tab tasks; the watch task keeps its own.
+  const state = {};
+  const watch = { started: false, done: false, ms: 0, playing: false, heard: false, last: 0 };
   let tasks = [];
-  let timer = 0;
+  let timer = 0, hello = 0;
+  let notice = "";
 
-  const close = () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); scrim.remove(); };
+  // The parts that are redrawn, and the player, which never is (redrawing it
+  // would restart the video).
+  const head = el("div"), noteEl = el("p", S.note), list = el("div"), goWrap = el("div");
+  noteEl.hidden = true;
+  let watchRow = null, watchBtn = null, watchBox = null, bar = null, watchText = null, frame = null;
+
+  const running = () => {
+    for (const t of tasks) {
+      if (t.kind === "tab" && state[t.id]?.opened && !state[t.id].done) return t;
+      if (t.kind === "watch" && watch.started && !watch.done) return t;
+    }
+    return null;
+  };
+  const allDone = () => tasks.every((t) => (t.kind === "watch" ? watch.done : state[t.id]?.done));
+  const doneCount = () => tasks.filter((t) => (t.kind === "watch" ? watch.done : state[t.id]?.done)).length;
+
+  const tell = (cmd) => {
+    try { frame?.contentWindow?.postMessage(JSON.stringify({ event: "command", func: cmd, args: [] }), "*"); } catch { /* not loaded */ }
+  };
+
+  /** Starting `next` while another task runs resets the running one. */
+  function oneAtATime(next) {
+    const r = running();
+    if (!r || r.id === next.id) return;
+    if (r.kind === "watch") {
+      watch.started = false; watch.ms = 0; watch.playing = false;
+      tell("pauseVideo");
+    } else delete state[r.id];
+    notice = `One step at a time — “${r.title}” was reset. Finish one before starting the next.`;
+  }
+
+  function cleanup() {
+    clearInterval(timer); clearInterval(hello);
+    document.removeEventListener("visibilitychange", tick);
+    window.removeEventListener("message", onMessage);
+    scrim.remove();
+  }
 
   function paint() {
-    const done = tasks.filter((t) => state[t.id]?.done).length;
-    const all = done === tasks.length;
-    card.innerHTML = "";
-    const add = (tag, css, text) => { const n = document.createElement(tag); n.style.cssText = css; if (text != null) n.textContent = text; return n; };
-    card.append(
-      add("p", S.kicker, `Before ${sponsor} · ${done}/${tasks.length} done`),
-      add("h2", S.h, "Support us to unlock"),
-      add("p", S.p, `Do these ${tasks.length === 1 ? "one quick step" : tasks.length + " quick steps"}, then continue to ${sponsor}. Each one opens in a new tab — come back here after.`),
+    const n = doneCount();
+    head.innerHTML = "";
+    head.append(
+      el("p", S.kicker, `Before ${sponsor} · ${n}/${tasks.length} done`),
+      el("h2", S.h, "Support us to unlock"),
+      el("p", S.p, `Do these ${tasks.length} quick steps, one at a time, then continue to ${sponsor}.`),
     );
+    noteEl.textContent = notice;
+    noteEl.hidden = !notice;
+
+    list.innerHTML = "";
     for (const t of tasks) {
+      if (t.kind !== "tab") continue;
       const st = state[t.id] || {};
-      const row = add("div", S.row);
+      const row = el("div", S.row);
       row.dataset.task = t.id;
-      row.append(add("div", S.icon, t.icon));
-      const text = add("div", S.text);
-      text.append(add("p", S.t, t.title), add("p", S.s, t.sub));
+      row.append(el("div", S.icon, t.icon));
+      const text = el("div", S.text);
+      text.append(el("p", S.t, t.title), el("p", S.s, t.sub));
       row.append(text);
-      const b = add("button", S.btn);
+      const b = el("button", S.btn);
       b.type = "button";
       b.dataset.socialtask = t.id;
       if (st.done) { b.style.cssText = S.btn + ";" + S.btnDone; b.textContent = "Done ✓"; }
@@ -137,63 +211,172 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
         b.textContent = left ? `Checking… ${left}s` : "Come back ✓";
       } else b.textContent = t.cta;
       row.append(b);
-      card.append(row);
+      list.append(row);
     }
-    const go = add("button", S.go + (all ? "" : ";" + S.goOff), all ? `Continue to ${sponsor} →` : `Finish the steps above (${done}/${tasks.length})`);
+
+    if (watchRow) {
+      const left = Math.max(0, Math.ceil((WATCH_MS - watch.ms) / 1000));
+      if (watch.done) { watchBtn.style.cssText = S.btn + ";" + S.btnDone; watchBtn.textContent = "Done ✓"; }
+      else if (watch.started) { watchBtn.style.cssText = S.btn + ";" + S.btnWait; watchBtn.textContent = `${left}s left`; }
+      else { watchBtn.style.cssText = S.btn; watchBtn.textContent = "Watch here"; }
+      watchBox.hidden = !watch.started && !watch.done;
+      bar.style.width = `${Math.min(100, (watch.ms / WATCH_MS) * 100)}%`;
+      watchText.textContent = watch.done ? "Watched ✓"
+        : watch.playing && !document.hidden ? `Watching… ${left}s to go`
+        : watch.ms > 0 ? `Paused — ${left}s to go. Press play to keep going.`
+        : `Press play — ${left}s to go.`;
+    }
+
+    goWrap.innerHTML = "";
+    const all = allDone();
+    const go = el("button", S.go + (all ? "" : ";" + S.goOff), all ? `Continue to ${sponsor} →` : `Finish the steps above (${n}/${tasks.length})`);
     go.type = "button";
     go.dataset.socialgo = "";
     go.disabled = !all;
-    card.append(go);
-    const x = add("button", S.close, "Cancel");
+    const x = el("button", S.close, "Cancel");
     x.type = "button";
     x.dataset.socialcancel = "";
-    card.append(x);
+    goWrap.append(go, x);
+  }
+
+  function buildWatch(t) {
+    watchRow = el("div", S.row);
+    watchRow.dataset.task = t.id;
+    watchRow.append(el("div", S.icon, t.icon));
+    const text = el("div", S.text);
+    text.append(el("p", S.t, t.title), el("p", S.s, t.sub));
+    watchRow.append(text);
+    watchBtn = el("button", S.btn, t.cta);
+    watchBtn.type = "button";
+    watchBtn.dataset.socialtask = t.id;
+    watchRow.append(watchBtn);
+
+    watchBox = el("div", S.watchBox);
+    watchBox.dataset.watchbox = "";
+    watchBox.hidden = true;
+    const wrap = el("div", S.frameWrap);
+    frame = el("iframe", S.frame);
+    frame.dataset.watchframe = "";
+    frame.title = "Our latest video";
+    frame.allow = "autoplay; encrypted-media; picture-in-picture";
+    frame.setAttribute("allowfullscreen", "");
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
+    const u = new URL(EMBED_BASE() + encodeURIComponent(t.vid), location.href);
+    u.searchParams.set("enablejsapi", "1");
+    u.searchParams.set("playsinline", "1");
+    u.searchParams.set("rel", "0");
+    u.searchParams.set("origin", location.origin);
+    frame.dataset.src = u.href;           // loaded on first Watch press
+    wrap.append(frame);
+    const outer = el("div", S.barOuter);
+    bar = el("div", S.barInner);
+    bar.dataset.watchbar = "";
+    outer.append(bar);
+    watchText = el("p", S.watchNote);
+    watchText.dataset.watchtext = "";
+    watchBox.append(wrap, outer, watchText);
+  }
+
+  // YouTube's embed protocol: say "listening", then the player reports its
+  // state (1 = playing, 2 = paused, 0 = ended, 3 = buffering, -1 = unstarted).
+  function onMessage(e) {
+    if (!frame || e.source !== frame.contentWindow) return;
+    let d = e.data;
+    if (typeof d === "string") { try { d = JSON.parse(d); } catch { return; } }
+    if (!d || typeof d !== "object") return;
+    watch.heard = true;
+    let ps = null;
+    if (d.event === "onStateChange") ps = Number(d.info);
+    else if (d.event === "infoDelivery" && d.info && d.info.playerState != null) ps = Number(d.info.playerState);
+    if (ps == null || Number.isNaN(ps)) return;
+    const was = watch.playing;
+    watch.playing = ps === 1;
+    if (watch.playing && !was) {
+      // Pressing play on the video is starting this task.
+      if (!watch.started && !watch.done) { const t = tasks.find((x) => x.kind === "watch"); if (t) oneAtATime(t); watch.started = true; }
+      watch.last = Date.now();
+    }
+    paint();
+  }
+
+  function startWatch(t) {
+    if (watch.done) return;
+    oneAtATime(t);
+    watch.started = true;
+    if (!frame.src) {
+      frame.src = frame.dataset.src;
+      const say = () => {
+        if (watch.heard) { clearInterval(hello); return; }
+        try {
+          frame.contentWindow?.postMessage(JSON.stringify({ event: "listening", id: "lucrit", channel: "widget" }), "*");
+          frame.contentWindow?.postMessage(JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"], id: "lucrit", channel: "widget" }), "*");
+        } catch { /* not ready */ }
+      };
+      frame.addEventListener("load", say);
+      hello = setInterval(say, 700);
+    }
+    paint();
+    try { watchBox.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch { /* old browser */ }
   }
 
   function tick() {
+    const now = Date.now();
     let changed = false;
     for (const t of tasks) {
+      if (t.kind !== "tab") continue;
       const st = state[t.id];
-      if (st && !st.done && st.opened && Date.now() - st.opened >= WAIT_MS && !document.hidden) { st.done = true; changed = true; }
+      if (st && !st.done && st.opened && now - st.opened >= WAIT_MS && !document.hidden) { st.done = true; changed = true; }
     }
-    // Repaint for the countdown too, but only while something is pending.
-    if (changed || tasks.some((t) => state[t.id]?.opened && !state[t.id].done)) paint();
+    if (watch.started && !watch.done && watch.playing && !document.hidden) {
+      watch.ms += Math.min(1000, Math.max(0, now - (watch.last || now)));
+      if (watch.ms >= WATCH_MS) { watch.ms = WATCH_MS; watch.done = true; tell("pauseVideo"); }
+      changed = true;
+    }
+    watch.last = now;
+    if (changed || running()) paint();
   }
 
   card.addEventListener("click", (e) => {
     const taskBtn = e.target.closest("[data-socialtask]");
     if (taskBtn) {
       const t = tasks.find((x) => x.id === taskBtn.dataset.socialtask);
-      if (!t || state[t.id]?.done) return;
+      if (!t) return;
+      if (t.kind === "watch") { startWatch(t); return; }
+      if (state[t.id]?.done || state[t.id]?.opened) return;
       try { const w = window.open(t.href, "_blank", "noopener"); if (w) w.opener = null; } catch { /* blocked: still counts after the wait */ }
+      oneAtATime(t);
       state[t.id] = { opened: Date.now(), done: false };
       paint();
       return;
     }
     if (e.target.closest("[data-socialgo]")) {
-      if (!tasks.every((t) => state[t.id]?.done)) return;
-      close();
+      if (!allDone()) return;
+      cleanup();
       onContinue?.();          // still inside this click
       return;
     }
-    if (e.target.closest("[data-socialcancel]")) { close(); onCancel?.(); }
+    if (e.target.closest("[data-socialcancel]")) { cleanup(); onCancel?.(); }
   });
 
   card.textContent = "Loading…";
   loadSocial().then((c) => {
     tasks = tasksFrom(c);
+    card.innerHTML = "";
     if (!tasks.length) {
       // Nothing to ask after all. This is no longer the original click, so
       // offer a single Continue press rather than jumping (the sponsor tab
       // must open from a click).
-      tasks = [];
-      card.innerHTML = "";
-      const go = document.createElement("button");
-      go.type = "button"; go.dataset.socialgo = ""; go.style.cssText = S.go;
-      go.textContent = `Continue to ${sponsor} →`;
+      const go = el("button", S.go, `Continue to ${sponsor} →`);
+      go.type = "button"; go.dataset.socialgo = "";
       card.append(go);
       return;
     }
+    const w = tasks.find((t) => t.kind === "watch");
+    if (w) buildWatch(w);
+    card.append(head, noteEl, list);
+    if (watchRow) card.append(watchRow, watchBox);
+    card.append(goWrap);
+    window.addEventListener("message", onMessage);
     paint();
     timer = setInterval(tick, 500);
     document.addEventListener("visibilitychange", tick);
