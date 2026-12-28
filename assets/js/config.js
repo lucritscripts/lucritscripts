@@ -32,4 +32,4 @@ export function useSameOriginApi() { ASSISTANT_URL = "/api/ai"; }
 export const UNLOCKS_URL = "";
 
 /** Where the assistant sends people when it cannot help. */
-export const DISCORD_INVITE = "https://discord.gg/JUSmn4ZYe";
+export const DISCORD_INVITE = "https://discord.gg/u5mCFs3T4W";

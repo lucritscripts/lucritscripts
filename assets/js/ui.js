@@ -31,7 +31,7 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
-export const DISCORD_INVITE = "https://discord.gg/JUSmn4ZYe";
+export const DISCORD_INVITE = "https://discord.gg/u5mCFs3T4W";
 
 const el = (tag, attrs = {}, html) => {
   const node = document.createElement(tag);

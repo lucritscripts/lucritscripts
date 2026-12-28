@@ -539,7 +539,7 @@ export function createAssistant({
     if (what === "auth") { onAuth?.(); close(); }
     if (what === "info") { onInfo?.(); close(); }
     if (what === "dashboard") { document.querySelector(".dashbtn")?.click(); close(); }
-    if (what === "discord") window.open("https://discord.gg/JUSmn4ZYe", "_blank", "noopener");
+    if (what === "discord") window.open("https://discord.gg/u5mCFs3T4W", "_blank", "noopener");
     if (what === "open") {
       const s = (getLibrary() || []).find((x) => x.id === arg);
       if (s) { onOpenScript?.(s); close(); }
