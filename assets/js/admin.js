@@ -135,15 +135,19 @@ export function createAdminPage({ onChanged } = {}) {
     return `
       <form class="adm__social" data-socialform style="display:grid;gap:12px;max-width:620px;margin-top:14px">
         <p class="muted" style="margin:0">Before the first LootLabs or Linkvertise step of every unlock (scripts, executors, Get Key),
-          visitors are asked to do these. Each opens in a new tab. YouTube can't tell the site who subscribed or liked,
+          visitors are asked to do these. Each opens in a new tab and counts after 15 seconds. YouTube can't tell the site who subscribed or liked,
           so it asks; it can't check.</p>
         <label class="field"><span>Discord invite</span>
           <input class="library__input" value="${esc(d.discord || "")}" disabled>
           <small class="muted">From the DISCORD_INVITE setting in Cloudflare.</small></label>
         <label class="field"><span>YouTube channel to subscribe to</span>
-          <input class="library__input" name="youtubeChannel" placeholder="https://www.youtube.com/@yourchannel" value="${esc(d.youtubeChannel || "")}"></label>
+          <input class="library__input" name="youtubeChannel" placeholder="https://www.youtube.com/@LucritScripts" value="${esc(d.youtubeChannel || "")}">
+          <small class="muted">Blank = Lucrit Scripts (@LucritScripts).</small></label>
         <label class="field"><span>YouTube video to like</span>
-          <input class="library__input" name="youtubeVideo" placeholder="https://www.youtube.com/watch?v=…" value="${esc(d.youtubeVideo || "")}"></label>
+          <input class="library__input" name="youtubeVideo" placeholder="Blank = the channel's newest upload" value="${esc(d.videoAuto ? "" : (d.youtubeVideo || ""))}">
+          <small class="muted">${d.videoAuto
+            ? `Leave blank to always use the newest upload${d.youtubeVideo ? ` (right now: ${esc(d.youtubeVideo)})` : ""}.`
+            : "Pinned. Clear it to go back to the newest upload."}</small></label>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="on" ${d.on === false ? "" : "checked"}>
           Ask visitors to do these before the sponsor step</label>
         <div><button class="btn btn--primary" type="submit">Save</button></div>

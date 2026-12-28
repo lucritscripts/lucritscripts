@@ -10,7 +10,7 @@
 //   3. Like this video           → the video
 //
 // A task counts as done once its tab was opened and the visitor has been away
-// for a few seconds and come back. YouTube and Discord don't tell a website
+// for 15 seconds and come back ("the wait time should be 15 secs per task"). YouTube and Discord don't tell a website
 // who subscribed, liked or joined, so this asks; it can't check. The links
 // come from /api/config (social), set in /admin → Unlock tasks. A task without
 // a link is left out, and with none at all the screen is skipped.
@@ -20,7 +20,7 @@
 // else from the app.
 
 // Time away on a task before it counts (tests shorten it).
-const WAIT_MS = (typeof window !== "undefined" && Number(window.__lucritSocialWait)) || 8000;
+const WAIT_MS = (typeof window !== "undefined" && Number(window.__lucritSocialWait)) || 15000;
 const FALLBACK_DISCORD = "https://discord.gg/u5mCFs3T4W";
 
 let cfg = null, asking = null;
@@ -44,7 +44,10 @@ function tasksFrom(c) {
     const sub = c.youtubeChannel + (c.youtubeChannel.includes("?") ? "&" : "?") + "sub_confirmation=1";
     t.push({ id: "subscribe", icon: "🔔", title: "Subscribe on YouTube", sub: "Hit Subscribe on the channel", href: sub, cta: "Subscribe" });
   }
-  if (c.youtubeVideo) t.push({ id: "like", icon: "👍", title: "Like this video", sub: "Open it and tap the like button", href: c.youtubeVideo, cta: "Like video" });
+  // The newest upload (or the pinned video); if that couldn't be looked up,
+  // the channel's videos page, so the Like step never disappears.
+  const video = c.youtubeVideo || (c.youtubeChannel ? c.youtubeChannel.replace(/\/+$/, "") + "/videos" : "");
+  if (video) t.push({ id: "like", icon: "👍", title: c.youtubeVideo ? "Like this video" : "Like our newest video", sub: "Open it and tap the like button", href: video, cta: "Like video" });
   return t;
 }
 
