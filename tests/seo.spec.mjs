@@ -155,6 +155,17 @@ const csp403 = await call("GET", "/api/admin/csp");
 check("…and only staff can read them", csp403.res.status >= 400, String(csp403.res.status));
 check("getkey.html never loads ads", !fs.readFileSync(path.join(ROOT, "getkey.html"), "utf8").includes("ads.js"));
 
+console.log("\nDiscord invite (28 Dec 2026: the old one, JUSmn4ZYe, stopped working)");
+const INVITE = "https://discord.gg/u5mCFs3T4W";
+const siteFiles = ["index.html", "getkey.html", ...fs.readdirSync(path.join(ROOT, "assets/js")).filter((f) => f.endsWith(".js")).map((f) => "assets/js/" + f)];
+const stale = [];
+for (const f of siteFiles) {
+  const t = fs.readFileSync(path.join(ROOT, f), "utf8");
+  for (const m of t.matchAll(/discord\.gg\/([A-Za-z0-9-]+)/g)) if ("https://discord.gg/" + m[1] !== INVITE) stale.push(`${f}: ${m[0]}`);
+}
+check("every Discord link on the site is the current invite", stale.length === 0, stale.join(", "));
+check("…including the Join Discord buttons", /export const DISCORD_INVITE = "https:\/\/discord\.gg\/u5mCFs3T4W"/.test(fs.readFileSync(path.join(ROOT, "assets/js/ui.js"), "utf8")));
+
 console.log("\nSitemap");
 const sm = await page("/sitemap.xml");
 check("served as XML", sm.status === 200 && sm.type.includes("application/xml"));

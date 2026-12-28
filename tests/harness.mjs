@@ -11,7 +11,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export const ROOT = path.resolve(import.meta.dirname, "..");
-export const CHROME = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
+// The sandbox's Chromium moves between versions; use whichever is installed.
+export const CHROME = [
+  "/opt/pw-browsers/chromium-1194/chrome-linux/chrome",
+  "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome",
+  "/opt/pw-browsers/chromium",
+].find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }) || "/opt/pw-browsers/chromium";
 
 const TYPES = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
