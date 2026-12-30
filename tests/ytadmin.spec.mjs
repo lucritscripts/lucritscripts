@@ -132,6 +132,10 @@ check("it can read the list and the project", (await hi(Y + "/projects", undefin
 console.log("\nThumbnail");
 await say("start", { step: "Sending it to ChatGPT" }); await fill({ thumb_prompt: "A thumbnail" });
 check("still in progress until there is a picture", st("thumbnail").state === "progress");
+const openThumb = (size) => call("POST", P + "/files", { kind: "thumbnail", name: "big.jpg", mime: "image/jpeg", size });
+const big = await openThumb(354499);
+check("a thumbnail too big for the listing is refused when it's saved, not at approval", big.status === 400 && /too big for the website/.test(big.error), big.error);
+check("…and the most the page makes still fits", (await openThumb(299999)).ok);
 await small("thumbnail", jpg, "image/jpeg", "t.jpg");
 check("a picture needs the owner", st("thumbnail").state === "review" && (await say("progress", { step: "x" })).status === 400);
 await tick(); check("nothing goes on without approval", !p.listingId);

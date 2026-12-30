@@ -6621,6 +6621,8 @@ async function handleYtFileAdd(request, env, { id }) {
   const size = Number(body.size), mime = String(body.mime || "").toLowerCase(), max = YT_STORED[kind]?.[0] || YT_BIG[kind];
   if (!Number.isInteger(size) || size < 1 || size > max) return bad(400, `That file is too big. The most is ${max >= 1024 ** 3 ? max / 1024 ** 3 + " GB" : max / 1048576 + " MB"}.`);
   if (YT_STORED[kind]) {
+    // The listing has a smaller limit than the database: say so now, not when the owner presses Approve.
+    if (kind === "thumbnail" && `data:${mime};base64,`.length + Math.ceil(size / 3) * 4 >= THUMB_MAX_CHARS) return bad(400, "That thumbnail is too big for the website. Make it smaller than 300 KB.");
     if (!YT_STORED[kind][1].test(mime)) return bad(400, kind === "voiceover" ? "That isn't an audio file this can keep. ElevenLabs' MP3 works." : "Use a PNG, JPG or WebP image.");
     await ytDrop(env, `ready = 0 AND r2_key = '' AND at < ?`, at - 3600);
     await env.DB.prepare(`INSERT INTO yt_files (id, project_id, kind, name, mime, size, chunks, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(fid, id, kind, name, mime, size, Math.ceil(size / YT_CHUNK), at).run();
