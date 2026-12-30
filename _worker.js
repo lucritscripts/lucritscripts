@@ -6171,8 +6171,10 @@ const YT_STAGES = [
   ["web_descr", "Generating Website Description"], ["listing", "Publishing Website Listing"], ["listing_url", "Retrieving Website URL"],
   ["narration", "Writing Video Script"], ["voiceover", "Generating ElevenLabs Voiceover"], ["edit", "Editing Video"],
   ["metadata", "Generating YouTube Metadata"], ["prepare", "Preparing YouTube Upload"], ["approval", "Awaiting Approval"],
-  ["upload", "Uploading to YouTube"], ["published", "Published"],
+  ["upload", "Uploading to YouTube"], ["published", "Published"], ["shorts", "Making 3 Shorts"],
 ];
+// Three Shorts to promote every video (his rule, 30 Dec 2026). Last, so they never hold the video up. Videos approved before the rule don't need them.
+const YT_SHORTS = 3, YT_SHORTS_SINCE = 1798650000;
 // column → longest value kept. YouTube's own limits for title, description, tags.
 const YT_FIELDS = {
   name: 120, game: 90, script_name: 70, details: 300, instructions: 3000, script_code: 200000, keyless: 3, category: 24, executor_id: 40,
@@ -6187,15 +6189,15 @@ const YT_FIELD_NAMES = {
 };
 const YT_FILE_KINDS = {
   gameplay: "Gameplay video", gui: "GUI screenshot", frames: "Footage frames", still: "Footage still",
-  voiceover: "Voiceover", video: "Final video", thumbnail: "Thumbnail",
+  voiceover: "Voiceover", video: "Final video", thumbnail: "Thumbnail", short: "Short",
 };
-const YT_MANY = new Set(["gameplay", "gui", "frames", "still"]);   // the rest replace each other
+const YT_MANY = new Set(["gameplay", "gui", "frames", "still", "short"]);   // the rest replace each other
 const YT_IMAGE = /^image\/(png|jpeg|webp)$/;
 const YT_STORED = { // small enough to keep in the database: [most bytes, types, most per project]
   voiceover: [8 << 20, /^audio\/(mpeg|mp3|mp4|x-m4a|aac|ogg|wav|x-wav|webm)$/, 1],
   thumbnail: [2 << 20, YT_IMAGE, 1], gui: [2 << 20, YT_IMAGE, 8], frames: [1 << 20, YT_IMAGE, 12], still: [1 << 20, YT_IMAGE, 24],
 };
-const YT_BIG = { gameplay: 5 * 1024 ** 3, video: 5 * 1024 ** 3 };   // kept in R2
+const YT_BIG = { gameplay: 5 * 1024 ** 3, video: 5 * 1024 ** 3, short: 1024 ** 3 };   // kept in R2
 const YT_CLIPS = 12;
 const YT_PART = 16 << 20;                         // bytes per piece of a big upload
 const YT_CHUNK = 384 * 1024;                      // bytes per piece in the database
@@ -6332,7 +6334,7 @@ const ytUpdate = (env, id, set) => {
 
 // Stages Claude does in chat, and what the page says until it starts.
 const YT_CHAT = { analyze: "Claude does this in chat", thumbnail: "Claude makes it with your ChatGPT, or upload your own", web_descr: "Claude does this in chat", narration: "Claude does this in chat",
-  voiceover: "Claude makes it in your ElevenLabs, or upload your own", edit: "In the editing queue. Claude edits it in chat", metadata: "Claude does this in chat" };
+  voiceover: "Claude makes it in your ElevenLabs, or upload your own", edit: "In the editing queue. Claude edits it in chat", metadata: "Claude does this in chat", shorts: "Claude makes them in chat, from this video's footage" };
 
 /** What each stage still needs, worked out only from what is saved. */
 function ytStages(row, files) {
@@ -6354,6 +6356,7 @@ function ytStages(row, files) {
     narration: Boolean(row.script_text), voiceover: voiceOk, edit: videoOk, metadata: !meta.length,
     prepare: ready && Boolean(up.prepared) && up.prepared === `${video?.id}:${thumb?.id}`, approval: Boolean(row.approved_at),
     upload: Boolean(row.youtube_url), published: Boolean(checks.listing?.ok && checks.youtube?.ok),
+    shorts: files.filter((f) => f.kind === "short").length >= YT_SHORTS || Boolean(row.approved_at && row.approved_at < YT_SHORTS_SINCE),
   };
   let open = true;
   return YT_STAGES.map(([id, label], i) => {
@@ -6386,7 +6389,7 @@ function ytPublic(row, files, full = false) {
     id: row.id, name: row.name, game: row.game, scriptName: row.script_name, running: Boolean(row.running), rev: row.rev,
     createdAt: row.created_at, updatedAt: row.updated_at, listingUrl: row.listing_url, youtubeUrl: row.youtube_url, stages,
     group: !now ? "completed" : now.state === "failed" ? "failed" : "active",
-    stage: now ? now.label : "Published", stageState: now ? now.state : "completed", next: now ? now.error || now.note || now.step || now.label : "Done",
+    stage: now ? now.label : "Finished", stageState: now ? now.state : "completed", next: now ? now.error || now.note || now.step || now.label : "Done",
     percent: Math.round((stages.filter((s) => s.state === "completed").length / stages.length) * 100),
     has: Object.fromEntries(Object.keys(YT_FILE_KINDS).map((k) => [k, kinds.has(k)])),
   };
@@ -6599,8 +6602,8 @@ async function handleYtFileAdd(request, env, { id }) {
   const no = await ytStaff(request, env, { editor: true }); if (no) return no;
   const row = await ytGet(env, id);
   if (!row) return bad(404, "That project doesn't exist.");
-  if (row.youtube_url) return bad(400, "This video is on YouTube, so its files are final.");
   const body = await request.json().catch(() => ({})), kind = String(body.kind || "");
+  if (row.youtube_url && kind !== "short") return bad(400, "This video is on YouTube, so its files are final.");
   if (!Object.hasOwn(YT_FILE_KINDS, kind)) return bad(400, "That isn't a kind of file this keeps.");
   const fid = "yf_" + randomHex(8), at = nowSec(), name = clip(body.name || kind, 160);
   const have = (await ytFiles(env, id)).filter((f) => f.kind === kind).length;
@@ -6613,6 +6616,7 @@ async function handleYtFileAdd(request, env, { id }) {
     if (loc.length > 500 || (!isUrl && !isPath)) return bad(400, "Paste where the file is: a path on your PC (C:\\…) or an https:// link.");
     const bytes = Number(body.size), known = Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0;
     const nm = clip(body.name || (isPath ? loc.split(/[\\/]/).pop() : loc), 160);
+    if (kind === "short") await ytDrop(env, `project_id = ? AND kind = 'short' AND name = ?`, id, nm);   // the same Short, made again
     await env.DB.prepare(`INSERT INTO yt_files (id, project_id, kind, name, size, location, at) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(fid, id, kind, nm, known, loc, at).run();
     await ytFileReady(env, row, { id: fid, kind, name: nm });
     return ytAnswer(env, id);
@@ -6911,9 +6915,9 @@ async function ytDoPublished(env, row, files, step) {
 }
 
 const YT_DO = { analyze: ytInChat("Claude does this in chat"), thumbnail: ytInChat("Claude makes it with your ChatGPT, or upload your own"), web_descr: ytInChat("Claude does this in chat"),
-  listing: ytDoListing, listing_url: ytDoListingUrl, narration: ytInChat("Claude does this in chat"), voiceover: ytDoVoiceover, edit: ytInChat("In the editing queue. Claude edits it in chat"), metadata: ytInChat("Claude does this in chat"), prepare: ytDoPrepare, upload: ytDoUpload, published: ytDoPublished };
+  listing: ytDoListing, listing_url: ytDoListingUrl, narration: ytInChat("Claude does this in chat"), voiceover: ytDoVoiceover, edit: ytInChat("In the editing queue. Claude edits it in chat"), metadata: ytInChat("Claude does this in chat"), prepare: ytDoPrepare, upload: ytDoUpload, published: ytDoPublished, shorts: ytInChat("Claude makes them in chat, from this video's footage") };
 const YT_SAYS = { analyze: "Analysis finished", thumbnail: "Thumbnail approved and done", web_descr: "Website description written", voiceover: "Voiceover finished", edit: "Video edited", listing: "Website listing published", listing_url: "Website URL verified", narration: "Narration written",
-  metadata: "YouTube title, description and tags written", prepare: "Ready for your approval", upload: "Uploaded to YouTube", published: "Both pages verified" };
+  metadata: "YouTube title, description and tags written", prepare: "Ready for your approval", upload: "Uploaded to YouTube", published: "Both pages verified", shorts: "All 3 Shorts are made" };
 
 const ytSettled = async (env, id) => { await ytSettle(env, await ytGet(env, id)); return ytAnswer(env, id); };
 /** Checks off stages whose result was saved from outside the runner: by Claude, an upload, or by hand. */

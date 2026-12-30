@@ -1,6 +1,6 @@
 // /admin → YT Automation: the AI Production Studio (Dec 2026).
 //
-// One project per YouTube video, taken through 14 stages in a fixed order, plus
+// One project per YouTube video, taken through 15 stages in a fixed order, plus
 // the Master Editing Profile. admin.js owns the passcode, the tab bar and the
 // sheet; this file owns everything inside the tab. It draws into one element and
 // listens only for its own data-yt attributes, so it can't disturb other tabs.
@@ -21,7 +21,7 @@ const GROUPS = [["active", "Active Projects"], ["completed", "Completed Projects
 const STATE = { waiting: ["Waiting", "dim"], progress: ["In Progress", "blue"], completed: ["Completed", "good"], failed: ["Failed", "red"], review: ["Needs Review", "gold"] };
 // Which part of the workspace each stage's work is in.
 const PLACE = { uploads: "inputs", analyze: "analysis", thumbnail: "thumbnail", web_descr: "listing", listing: "listing", listing_url: "listing", narration: "voice",
-  voiceover: "voice", edit: "video", metadata: "details", prepare: "review", approval: "review", upload: "review", published: "review" };
+  voiceover: "voice", edit: "video", metadata: "details", prepare: "review", approval: "review", upload: "review", published: "review", shorts: "shorts" };
 const PROFILE = [
   ["style", "YouTube editing style"], ["structure", "Video structure"], ["capcut", "CapCut workflow"],
   ["transitions", "Transitions"], ["zooms", "Zoom preferences"], ["text", "Text styles"],
@@ -289,7 +289,7 @@ export function createYtPanel({ get, send, onLocked }) {
           <p class="muted">${esc([p.game, p.scriptName].filter(Boolean).join(" · ") || "No game set")} · created ${esc(ago(p.createdAt))}</p></div>
         <div class="yt__acts">${!now ? pill("completed", "Published") : running ? `<button class="btn btn--ghost btn--sm" data-ytrun="pause">Pause</button>`
           : `<button class="btn btn--primary" data-ytrun="start"${busy ? " disabled" : ""}>${now.n > 2 ? "Continue Production" : "Start Production"}</button>`}</div></header>
-      <div class="yt__now" data-tone="${now ? STATE[now.state][1] : "good"}"><div><b>${now ? `Stage ${now.n} of 14: ${esc(now.label)}` : "Published. All 14 stages are done"}</b>
+      <div class="yt__now" data-tone="${now ? STATE[now.state][1] : "good"}"><div><b>${now ? `Stage ${now.n} of ${p.stages.length}: ${esc(now.label)}` : "Published. Every stage is done"}</b>
         <span>${esc(now ? now.error || now.note || (now.state === "progress" ? doing(now) : now.step) || (running ? "Starting" : "Paused") : "")}</span></div>${bar(p.percent)}</div>
       ${live && live !== now ? `<div class="yt__now yt__live" data-tone="blue"><div><b>Working on now: ${esc(live.label)}</b><span>${esc(doing(live))}</span></div>${bar(live.progress)}</div>` : ""}
       ${busy ? `<p class="yt__busy" role="status">${esc(busy.label)} ${bar(busy.pct)}</p>` : ""}
@@ -345,6 +345,10 @@ export function createYtPanel({ get, send, onLocked }) {
           ${video ? `${video.stored ? `<video class="yt__big" controls preload="metadata" src="${src(video)}"></video>` : ""}${place(video)}` : `<p class="muted">Not edited yet. Claude edits it in chat once the voiceover is ready.</p>`}
           ${done ? "" : `<div class="yt__acts">${bigFiles ? uploadBtn("video", video ? "Replace" : "Upload a finished video", "video/*") : ""}${redo("edit", "Edit it again", Boolean(video))}</div>
           <form class="yt__locform" data-ytform="location"><input name="location" maxlength="500" required aria-label="Where the final video is" placeholder="Or where it is on your PC: C:\\Users\\…"><button class="btn btn--ghost btn--xs" type="submit">Save</button></form>`}</div>`)}
+
+      ${part("shorts", "Shorts", `<div class="yt__file" data-ytfile="short">
+          <h4>${of(p, "short").length} of 3 made</h4>
+          ${of(p, "short").length ? of(p, "short").map(place).join("") : `<p class="muted">None yet. Claude makes 3 Shorts in chat for every video, to promote it.</p>`}</div>`)}
 
       ${part("details", "YouTube title, description and tags", `${saveForm("details", `
         ${line("yt_title", "YouTube title", p.ytTitle, max(100))}${area("yt_descr", "YouTube description", 12, p.ytDescr, max(5000))}

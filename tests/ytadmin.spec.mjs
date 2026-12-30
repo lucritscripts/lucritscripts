@@ -84,7 +84,7 @@ console.log("\nA new project");
 const LUA = 'loadstring(game:HttpGet("https://example.com/dj.lua"))()';
 check("words that aren't Lua aren't a script", (await call("POST", Y + "/projects", { script_code: "hello there my script" })).status === 400);
 let p = (await call("POST", Y + "/projects", { script_code: LUA, details: "KEYLESS, New Update", executor_id: "x_527f" })).data;
-check("created with the 14 stages, in his order", p.stages.map((s) => s.label).join("|") === "Waiting for Uploads|Analyzing Gameplay and Script|Generating Thumbnail|Generating Website Description|Publishing Website Listing|Retrieving Website URL|Writing Video Script|Generating ElevenLabs Voiceover|Editing Video|Generating YouTube Metadata|Preparing YouTube Upload|Awaiting Approval|Uploading to YouTube|Published");
+check("created with the 14 stages in his order, then the Shorts", p.stages.map((s) => s.label).join("|") === "Waiting for Uploads|Analyzing Gameplay and Script|Generating Thumbnail|Generating Website Description|Publishing Website Listing|Retrieving Website URL|Writing Video Script|Generating ElevenLabs Voiceover|Editing Video|Generating YouTube Metadata|Preparing YouTube Upload|Awaiting Approval|Uploading to YouTube|Published|Making 3 Shorts");
 check("KEYLESS in the details counts", p.keyless === "yes");
 const P = `${Y}/projects/${p.id}`;
 const load = async () => (p = (await call("GET", P)).data);
@@ -258,9 +258,23 @@ check("URL saved", p.youtubeUrl === "https://youtu.be/NEWvideo123" && p.youtubeI
 S.privacy = "private"; await tick();
 check("locked to private by YouTube: said plainly", st("published").state === "failed" && /hasn't reviewed/.test(st("published").error));
 S.privacy = "public"; await run("retry"); await tick(); await tick();
-check("both pages checked: Published", p.stages.every((s) => s.state === "completed") && p.group === "completed" && !p.running);
+check("both pages checked: Published, with only the Shorts left", p.stages.slice(0, 14).every((s) => s.state === "completed") && st("shorts").state === "waiting" && p.group === "active");
 check("the site's unlock step shows it right away", (await call("GET", "/api/config", undefined, "")).data.social.youtubeVideo.endsWith("NEWvideo123"));
 check("a published video is final", (await save({ yt_title: "y" })).status === 400 && (await save({ notes: "Did well" })).ok && (await run("redo", { stage: "thumbnail" })).status === 400);
+
+console.log("\nThree Shorts for every video");
+{
+  const add = (n, extra = {}) => call("POST", P + "/files", { kind: "short", name: `Short ${n}.mp4`, size: 9e6, location: `C:\\Users\\decor\\Videos\\capcut\\Short ${n}.mp4`, ...extra });
+  await load(); check("a published video still needs its Shorts", st("published").state === "completed" && st("shorts").state !== "completed");
+  check("they can be added after the video is up, other files can't", (await add(1)).ok && (await call("POST", P + "/files", { kind: "video", location: "C:\\x.mp4" })).status === 400);
+  await add(2); await add(2); await load();
+  check("the same Short made again replaces the old one", p.files.filter((f) => f.kind === "short").length === 2 && st("shorts").state !== "completed");
+  await add(3); await load(); check("three Shorts finish the project", st("shorts").state === "completed" && p.group === "completed" && p.percent === 100, JSON.stringify(st("shorts")));
+  const was = env.DB._raw.prepare("SELECT approved_at FROM yt_projects WHERE id = ?").get(p.id).approved_at;
+  env.DB._raw.exec(`CREATE TEMP TABLE keep AS SELECT * FROM yt_files WHERE kind = 'short'`); env.DB._raw.exec(`DELETE FROM yt_files WHERE kind = 'short'`);
+  env.DB._raw.exec(`UPDATE yt_projects SET approved_at = 1798632000 WHERE id = '${p.id}'`); await load(); check("videos from before the rule stay finished", st("shorts").state === "completed");
+  env.DB._raw.exec(`INSERT INTO yt_files SELECT * FROM keep`); env.DB._raw.exec(`UPDATE yt_projects SET approved_at = ${was} WHERE id = '${p.id}'`); await load();
+}
 
 console.log("\nPC uploader");
 {
@@ -350,7 +364,7 @@ await page.waitForFunction((x) => document.querySelector("[name=script_code]").v
 await A.locator("[name=game]").fill('Egg <img src=x onerror=alert(1)>'); await A.locator("[name=script_name]").fill("Moon Hub");
 await page.screenshot({ path: "/tmp/st-new.png" });
 await A.locator('[data-ytform="new"] button[type=submit]').click(); await A.locator(".yt__pipe").waitFor();
-check("14 stages on the page, names escaped", await A.locator(".yt__pipe li").count() === 14 && await A.locator(".yt__phead img").count() === 0);
+check("15 stages on the page, names escaped", await A.locator(".yt__pipe li").count() === 15 && await A.locator(".yt__phead img").count() === 0);
 await A.locator("[data-ytfolder]").setInputFiles("/tmp/game.webm");
 await A.locator('[data-ytfile="gameplay"] .yt__clip').waitFor({ timeout: 60000 });
 const clip = env.DB._raw.prepare("SELECT kind, COUNT(*) n FROM yt_files WHERE project_id = (SELECT id FROM yt_projects ORDER BY created_at DESC, rowid DESC LIMIT 1) AND ready = 1 GROUP BY kind").all();
