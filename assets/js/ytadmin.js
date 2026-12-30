@@ -49,6 +49,7 @@ export function createYtPanel({ get, send, onLocked }) {
   let asking = null;      // "thumbnail" or "package" while its "what should change" box is open
   let list = [], executors = [], bigFiles = false, helper = 0, voices = null, folder = "";
   let turn = 0;           // so a slow answer never draws over a newer screen
+  let pcCode = "";   // the uploader's code, on screen once and never kept
   let timer = 0, ticking = false, busy = null;   // busy: { label, pct } while files are being read or sent
   // Typing that isn't saved yet. It outlives redraws and the 30-minute
   // passcode timeout, so a timeout never costs the owner their text.
@@ -202,6 +203,7 @@ export function createYtPanel({ get, send, onLocked }) {
         <div class="yt__three">${f("stability", "Stability", "", "number")}${f("similarity", "Similarity", "", "number")}${f("voiceModel", "Voice model")}</div>
         <h3 class="yt__h">Files and links</h3>
         ${f("folder", "Your gameplay folder", "Where big recordings go when they aren't uploaded here. Claude edits from this folder.")}
+        <label class="yt__field"><span>Send approved videos to YouTube automatically</span><select class="adm__select" name="autoUpload"><option value="off"${s.autoUpload === "on" ? "" : " selected"}>Off</option><option value="on"${s.autoUpload === "on" ? " selected" : ""}>On</option></select><small class="muted">Leave this off until YouTube has passed your app's audit. Before that, YouTube locks every video sent this way on private, for good.</small></label>
         ${f("supportLink", "Support link in YouTube descriptions", "Shown as an ad link. Leave empty to leave it out.")}
         <div class="yt__acts yt__save"><button class="btn btn--primary btn--sm" type="submit">Save settings</button><span class="yt__unsaved" data-ytunsaved hidden>Not saved yet</span></div>
       </form>`;
@@ -214,9 +216,10 @@ export function createYtPanel({ get, send, onLocked }) {
         ${items.map((s) => `
           <div class="yt__svc"><div><b>${esc(s.name)}</b> <span class="yt__pill" data-tone="${tone[s.state]}">${label[s.state]}</span>
               <p class="muted">${esc(s.use)}${s.channel ? `. Channel: ${esc(s.channel)}` : ""}${s.note ? `. Last check: ${esc(s.note)}, ${esc(ago(s.at))}` : ""}</p>
+              ${s.pc && pcCode ? `<p>Your code, shown once. Copy it, then paste it into the Lucrit Uploader window on your PC. Don't send it to anyone, or in chat.</p><p><code class="yt__code">${esc(pcCode)}</code> <button class="btn btn--primary btn--xs" data-ytpccopy>Copy</button></p>` : ""}
               ${s.missing.length ? `<p class="muted">${s.binding ? `Make an R2 bucket in Cloudflare and connect it as ${s.missing.map((k) => `<code>${esc(k)}</code>`).join("")}` : `Add ${s.missing.map((k) => `<code>${esc(k)}</code>`).join(", ")} as ${s.missing.length === 1 ? "a secret" : "secrets"} in Cloudflare`}, then redeploy.</p>` : ""}</div>
-            <div class="yt__acts">${s.connect ? `<button class="btn btn--primary btn--xs" data-ytconnect>${s.channel ? "Reconnect" : "Connect YouTube"}</button>` : ""}
-            ${s.missing.length ? "" : `<button class="btn btn--ghost btn--xs" data-ytcheck="${s.id}">Check</button>`}</div></div>`).join("")}
+            <div class="yt__acts">${s.pc ? `<button class="btn ${s.state === "setup" ? "btn--primary" : "btn--ghost"} btn--xs" data-ytpc="1">${s.state === "setup" ? "Get a code" : "New code"}</button>${s.state === "setup" ? "" : `<button class="btn btn--ghost btn--xs" data-ytpc="0">Disconnect</button>`}` : s.connect ? `<button class="btn btn--primary btn--xs" data-ytconnect>${s.channel ? "Reconnect" : "Connect YouTube"}</button>` : ""}
+            ${s.missing.length || s.pc ? "" : `<button class="btn btn--ghost btn--xs" data-ytcheck="${s.id}">Check</button>`}</div></div>`).join("")}
         <div class="yt__svc"><div><b>Claude</b> <span class="yt__pill" data-tone="blue">In chat</span>
           <p class="muted">Watches the footage, writes everything, makes the thumbnail with your ChatGPT, and edits the video. It runs on your Claude plan, so there's no API key to pay for.</p></div></div>
       </div>
@@ -369,7 +372,7 @@ export function createYtPanel({ get, send, onLocked }) {
       <h4>${esc(p.ytTitle)}</h4><pre class="yt__pre">${esc(p.ytDescr)}</pre><p class="muted">Tags: ${esc(p.ytTags)}</p>
       <p>Website: <a href="${esc(p.listingUrl)}" target="_blank" rel="noopener noreferrer">${esc(p.listingUrl)}</a></p>
       <form data-ytform="approve"><div class="yt__three">
-        <label class="yt__field"><span>Who can see it</span><select class="adm__select" name="visibility" required><option value="">Pick one</option><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label>
+        <label class="yt__field"><span>Who can see it</span><select class="adm__select" name="visibility" required><option value="public" selected>Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
         <label class="yt__field"><span>Does it use AI to show realistic things that didn't happen?</span><select class="adm__select" name="ai" required><option value="">Pick one</option><option value="no">No</option><option value="yes">Yes, label it</option></select><small class="muted">YouTube asks this for every video. Yes adds a label.</small></label></div>
         <div class="yt__acts"><button class="btn btn--primary" type="submit">Approve and send to YouTube</button><button class="btn btn--ghost btn--sm" type="button" data-ytask="package">Ask for changes</button></div></form>${askBox("package")}`;
   }
@@ -558,6 +561,13 @@ export function createYtPanel({ get, send, onLocked }) {
     if (t("data-ytlua")) return root.querySelector("[data-ytluafile]").click();
     if (t("data-ytvoices")) { b = t("data-ytvoices"); b.disabled = true; const r = await get(API + "/voices"); if (locked(r)) return; if (!r.ok) { b.disabled = false; return toast(r.error, "warn"); } voices = r.data; return draw(); }
     if ((b = t("data-ytcheck"))) { b.disabled = true; b.textContent = "Checking…"; await act("/integrations", { id: b.dataset.ytcheck }, ""); return draw(); }
+    if ((b = t("data-ytpc"))) {
+      const on = b.dataset.ytpc === "1";
+      if (!on && !confirm("Disconnect the uploader on your PC?")) return;
+      const r = await act("/pc", { on }, on ? "" : "Disconnected", { btn: b });
+      if (r) { pcCode = r.code; await draw(); pcCode = ""; } return;
+    }
+    if ((b = t("data-ytpccopy"))) { await navigator.clipboard.writeText(root.querySelector(".yt__code").textContent); toast("Copied"); return; }
     if ((b = t("data-ytconnect"))) { const r = await act("/youtube/connect", {}, "", { btn: b }); if (r?.url?.startsWith("https://accounts.google.com/")) location.assign(r.url); return; }
     if (!open) return;
     if ((b = t("data-ytrun"))) {

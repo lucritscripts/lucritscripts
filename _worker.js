@@ -6209,6 +6209,7 @@ const YT_DEFAULTS = {
   voiceId: "c6SfcYrb2t09NHXiT80T", voiceName: "Jarnathan - Confident and Versatile", voiceModel: "eleven_v4", stability: 0.5, similarity: 0.75,
   supportLink: "https://Lootdest.org/s?oSCTzEVr",
   folder: "C:\\Users\\decor\\Videos\\capcut\\Lucrit Studio",
+  autoUpload: "off",   // "on" once YouTube has passed the app: before that it locks every video it gets this way on private
 };
 
 const ytSchemaDone = new WeakMap();
@@ -6819,8 +6820,10 @@ async function ytGoogle(env) {
   return j.access_token;
 }
 async function ytDoUpload(env, row, files, step) {
-  const v = files.find((f) => f.kind === "video"), auth = { Authorization: `Bearer ${await ytGoogle(env)}` };
-  if (!v.r2_key || !env.STUDIO_MEDIA) throw new YtWait("The final video is only on your PC, so the site can't send it. Upload it here, or in YouTube Studio and paste the link below");
+  if ((await ytSettings(env)).autoUpload !== "on" && !ytJson(row.upload).session) throw new YtWait("Automatic upload is off. Upload it in YouTube Studio and paste the link below");
+  const v = files.find((f) => f.kind === "video"), auth = { Authorization: `Bearer ${await ytGoogle(env)}` }, onPc = !v.r2_key || !env.STUDIO_MEDIA;
+  if (onPc && !(await ytPc(env)).hash) throw new YtWait("The final video is on your PC. Set up the PC uploader under Integrations, or upload it in YouTube Studio and paste the link below");
+  if (onPc && !v.size) throw new YtWait("The site doesn't know how big the video is. Add it again with its size");
   let up = ytJson(row.upload);
   const keep = async (x) => { up = { ...up, ...x }; await env.DB.prepare(`UPDATE yt_projects SET upload = ? WHERE id = ?`).bind(JSON.stringify(up), row.id).run(); };
   if (!up.id && !up.session) {
@@ -6834,11 +6837,18 @@ async function ytDoUpload(env, row, files, step) {
     await keep({ session: await ytSeal(env, url), sent: 0 });
   }
   if (!up.id) {
+    // The video is on his PC: the uploader there sends it (handleStudioPc). YouTube
+    // isn't asked anything until it says it's done, so the two never talk at once.
+    if (onPc && !up.pcDone) {
+      const seen = (await ytPc(env)).seen || 0, away = nowSec() - Math.max(seen, up.pcAt || 0) > 300, pct = Math.floor(((up.sent || 0) / v.size) * 100);
+      return { again: true, step: away ? "Waiting for your PC. Turn it on, or start Lucrit Uploader" : up.sent ? `Your PC is sending it, ${pct}%` : "Your PC picks it up within a minute", progress: 5 + Math.round(pct * 0.8) };
+    }
     const url = await ytUnseal(env, up.session);
     // Ask YouTube how much it has: the last answer may have been lost.
     const q = await fetch(url, { method: "PUT", headers: { "Content-Range": `bytes */${v.size}` } });
     let at = q.status === 308 ? Number((q.headers.get("Range") || "").match(/-(\d+)$/)?.[1] ?? -1) + 1 : 0, got = q.ok ? await q.json() : null;
     if (!got && q.status !== 308) { await keep({ session: "" }); throw ytFail("YouTube", q.status, "the upload expired. Retry starts it again"); }
+    if (!got && onPc) { await keep({ pcDone: 0, sent: at }); return { again: true, step: "YouTube is missing a part. Your PC is sending it again", progress: 50 }; }
     const until = Date.now() + 200000;                   // stay well inside the lease; the next tick goes on
     while (!got) {
       if (Date.now() > until) return { again: true };
@@ -6934,12 +6944,12 @@ async function ytTick(env, id, ctx) {
   row = await ytGet(env, id); files = await ytFiles(env, id);
   if (ytNow(ytStages({ ...row, lease: 0 }, files))?.id !== now.id) { await env.DB.prepare(`UPDATE yt_projects SET lease = 0 WHERE id = ? AND lease = ?`).bind(id, lease).run(); return true; }
   const old = ytJson(row.stages)[now.id] || {}, t = { start: old.start || nowSec(), tries: old.tries || 0, wait: old.wait || "" };
-  if (now.id !== "edit" && !old.wait) await ytLog(env, row, now.label);
+  if (now.id !== "edit" && !old.wait && !old.busy) await ytLog(env, row, now.label);
   const step = async (text, progress) => { delete t.wait; await ytMark(env, id, now.id, { ...t, step: text, progress }); };
   let went = true;
   try {
     const { again, ...set } = await YT_DO[now.id](env, row, files, step, ctx);
-    if (again) await ytMark(env, id, now.id, { ...t, busy: 2, step: "Going on", progress: 50 });
+    if (again) { delete t.wait; await ytMark(env, id, now.id, { ...t, busy: 2, step: set.step || "Going on", progress: set.progress || 50 }); }
     else {
       if (Object.keys(set).length) await ytUpdate(env, id, set).run();
       await ytMark(env, id, now.id, { start: t.start, end: nowSec(), tries: t.tries });
@@ -7032,6 +7042,57 @@ async function handleYtTickAll(request, env, _p, ctx) {
   return ok({ data: { did } });
 }
 
+/* The uploader on his PC. It holds a code he copies from Integrations once; the
+ * site keeps only its hash. All it can do is ask for a video he has already
+ * approved, get that video's own YouTube upload address, and say how far it is.
+ * It never sees his Google sign-in. */
+const ytPc = async (env) => ytJson((await env.DB.prepare(`SELECT value FROM yt_settings WHERE key = 'pc'`).first())?.value);
+/** POST { on } → a new code, shown once. Off ends the old one at once. */
+async function handleYtPc(request, env) {
+  const no = await ytStaff(request, env); if (no) return no;
+  const { on } = await request.json().catch(() => ({})), code = "lup_" + randomHex(24);
+  if (on) await ytSet(env, "pc", JSON.stringify({ hash: await sha256Hex(code), at: nowSec(), seen: 0 }));
+  else await env.DB.prepare(`DELETE FROM yt_settings WHERE key = 'pc'`).run();
+  await ytLog(env, null, on ? "New code for the PC uploader" : "PC uploader disconnected");
+  return ok({ data: { code: on ? code : "" } });
+}
+/** GET → { job } or { job: null }. POST { project, sent | done | error }. */
+async function handleStudioPc(request, env, _p, ctx) {
+  await ensureYtSchema(env);
+  const pc = await ytPc(env), got = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!pc.hash || !/^lup_[a-f0-9]{48}$/.test(got) || !sameSecret(await sha256Hex(got), pc.hash)) return bad(401, "This code isn't connected. Make a new one in the Studio, under Integrations.");
+  if (nowSec() - (pc.seen || 0) > 45) await ytSet(env, "pc", JSON.stringify({ ...pc, seen: nowSec() }));
+  if (request.method === "GET") {
+    const { results } = await env.DB.prepare(`SELECT id FROM yt_projects WHERE running = 1 AND approved_at > 0 AND youtube_url = '' ORDER BY approved_at LIMIT 5`).all();
+    for (const { id } of results || []) {
+      await ytTick(env, id, ctx);
+      const row = await ytGet(env, id), v = (await ytFiles(env, id)).find((f) => f.kind === "video"), up = ytJson(row.upload);
+      if (!row.running || !v || (v.r2_key && env.STUDIO_MEDIA) || !up.session || up.id || up.pcDone || ytJson(row.stages).upload?.error) continue;
+      return ok({ data: { job: { project: id, name: row.name, file: v.location, size: v.size, url: await ytUnseal(env, up.session) } } });
+    }
+    return ok({ data: { job: null } });
+  }
+  const b = await request.json().catch(() => ({})), id = String(b.project || ""), row = /^yt_[a-f0-9]{12}$/.test(id) ? await ytGet(env, id) : null;
+  const up = row ? ytJson(row.upload) : {};
+  if (!row?.approved_at || !up.session || up.id) return bad(409, "That video isn't waiting for this PC.");
+  const v = (await ytFiles(env, id)).find((f) => f.kind === "video"), keep = (x) => env.DB.prepare(`UPDATE yt_projects SET upload = ? WHERE id = ?`).bind(JSON.stringify({ ...up, ...x, pcAt: nowSec() }), id).run();
+  if (b.error) {
+    const text = clip(String(b.error), 300), t = ytJson(row.stages).upload || {};
+    await ytMark(env, id, "upload", { start: t.start || nowSec(), tries: (t.tries || 0) + 1, error: text });
+    await ytLog(env, row, "Uploading to YouTube: failed", text, true);
+    return ok({ data: {} });
+  }
+  if (b.done) {
+    await keep({ sent: v.size, pcDone: 1 });
+    for (let i = 0; i < 2; i++) await ytTick(env, id, ctx);   // checks with YouTube itself, sets the thumbnail, then checks both pages
+    return ok({ data: { url: (await ytGet(env, id)).youtube_url } });
+  }
+  const sent = Math.max(0, Math.min(v.size, Math.round(Number(b.sent)) || 0)), pct = Math.floor((sent / v.size) * 100), t = ytJson(row.stages).upload || {};
+  await keep({ sent });
+  await ytMark(env, id, "upload", { start: t.start || nowSec(), tries: t.tries || 0, busy: 2, step: `Your PC is sending it, ${pct}%`, progress: 5 + Math.round(pct * 0.8) });
+  return ok({ data: {} });
+}
+
 /** POST { url } links a script that is on the site already, or a video already on YouTube. */
 async function handleYtLink(request, env, { id }) {
   const no = await ytStaff(request, env); if (no) return no;
@@ -7107,6 +7168,7 @@ async function handleYtSettings(request, env) {
     for (const k of Object.keys(YT_DEFAULTS)) next[k] = b[k] === undefined ? now[k] : typeof YT_DEFAULTS[k] === "number" ? Number(b[k]) : clip(String(b[k]).trim(), 600);
     if (![next.stability, next.similarity].every((n) => n >= 0 && n <= 1)) return bad(400, "Stability and similarity go from 0 to 1.");
     if (next.supportLink && !/^https:\/\/\S+$/.test(next.supportLink)) return bad(400, "The support link has to start with https://");
+    if (!["on", "off"].includes(next.autoUpload)) return bad(400, "Automatic upload is on or off.");
     if (!/^[\w.-]+$/.test(next.voiceModel) || !/^[\w-]*$/.test(next.voiceId)) return bad(400, "The voice or its model has a character that doesn't belong.");
     await ytSet(env, "studio", JSON.stringify(next));
     await ytLog(env, null, "Settings saved");
@@ -7228,6 +7290,9 @@ async function handleYtIntegrations(request, env) {
     out.push({ id, name: s.name, use: s.use, missing, binding: Boolean(s.binding), state: missing.length ? "setup" : !last ? "unchecked" : last.ok ? "connected" : "error", note: last?.note || "", at: last?.at || 0,
       ...(id === "youtube" && !missing.length ? { connect: true, channel: cfg.youtubeChannel } : {}) });
   }
+  const pc = await ytPc(env);
+  out.push({ id: "pc", name: "PC uploader", use: "Sends an approved video from your PC to YouTube, so you don't pick the file", missing: [], pc: true, state: !pc.hash ? "setup" : pc.seen > nowSec() - 300 ? "connected" : "unchecked",
+    note: !pc.hash ? "" : pc.seen ? "it answered" : "it hasn't answered yet", at: pc.seen || pc.at || 0 });
   return ok({ data: out });
 }
 
@@ -7247,6 +7312,7 @@ const YT_ROUTES = {
   "GET /api/admin/yt/voices": handleYtVoices, "GET /api/admin/yt/queue": handleYtQueue,
   "POST /api/admin/yt/youtube/connect": handleYtConnect, "GET /api/admin/yt/youtube/callback": handleYtCallback,
   "GET /api/admin/yt/log": handleYtLog, "POST /api/studio/tick": handleYtTickAll,
+  "POST /api/admin/yt/pc": handleYtPc, "GET /api/studio/pc": handleStudioPc, "POST /api/studio/pc": handleStudioPc,
 };
 const ytP = (tail) => new RegExp(`^/api/admin/yt/projects/(yt_[a-f0-9]{12})${tail}$`), ytF = (tail) => new RegExp(`^/api/admin/yt/files/(yf_[a-f0-9]{16})${tail}$`);
 const YT_PATTERNS = [
@@ -7257,6 +7323,35 @@ const YT_PATTERNS = [
   ["GET", ytF(""), handleYtFile], ["DELETE", ytF(""), handleYtFile],
 ];
 /* ════════════════════════════════════════ end of the Production Studio ══ */
+
+/** GET /privacy — plain words, matching what the code really keeps. Google asks for it before the YouTube connection can go live. */
+function handlePrivacy() {
+  const css = "body{margin:0;background:#060912;color:#dfe7f5;font:17px/1.65 system-ui,sans-serif}main{max-width:720px;margin:0 auto;padding:48px 20px 80px}h1{font-size:2rem;margin:.2em 0}h2{font-size:1.2rem;margin:2em 0 .4em}a{color:#6db3ff}.d{color:#93a1ba}li{margin:.35em 0}";
+  const a = (u, t) => `<a href="${u}" rel="noopener noreferrer">${t}</a>`;
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Policy · Lucrit Scripts</title><meta name="description" content="What Lucrit Scripts keeps, why, who else is involved, and how to have it deleted."><link rel="canonical" href="https://lucritscripts.site/privacy"><style>${css}</style></head><body><main>
+<p><a href="/">← Lucrit Scripts</a></p><h1>Privacy Policy</h1><p class="d">Last updated December 30, 2026</p>
+<p>This page covers lucritscripts.site and Lucrit Studio, the owner's own tool for making and uploading videos.</p>
+<h2>What we keep</h2><ul>
+<li><b>Your account:</b> email, username, and anything you add to your profile, such as a bio, picture or links. If you sign in with Google or Discord, we keep the ID they give us for you. We never get your Google or Discord password. If you use a password here, we only keep a scrambled version of it.</li>
+<li><b>What you do here:</b> scripts you publish, scripts you like, and which scripts you've unlocked. If you aren't signed in, unlocks are matched with a scrambled form of your IP address.</li>
+<li><b>Safety:</b> short-lived counts that stop spam and too many tries, and reports you send.</li></ul>
+<h2>Cookies</h2><p>We use cookies and your browser's storage to keep you signed in and remember your progress. Ad and link partners may set their own.</p>
+<h2>Other companies involved</h2><ul>
+<li>Cloudflare hosts the site, checks for bots and counts visits.</li>
+<li>Google and Discord, if you sign in with them. Published scripts are also posted in our Discord server with the author's username.</li>
+<li>Ad and link partners, such as Adsterra, LootLabs and Linkvertise, show ads and unlock steps. They can see your IP address and device details, and have their own privacy policies.</li>
+<li>YouTube, when a video plays on a page.</li>
+<li>The site assistant sends what you type to an AI service to write its answer. Don't put private details in it.</li></ul>
+<p>We don't sell your account details.</p>
+<h2>Lucrit Studio and YouTube</h2>
+<p>Lucrit Studio uses YouTube API Services. Only the site's owner can connect a channel, and only to that owner's own channel. It asks Google for permission to upload videos and to read the channel's basic details, so it can upload a video the owner has approved, set its thumbnail and check that it went up. Visitors are never asked for access to their YouTube accounts, and the Studio doesn't collect data about YouTube viewers.</p>
+<p>The key Google gives us is stored encrypted. It isn't shared, sold or used for ads. The owner can end access any time at ${a("https://myaccount.google.com/permissions", "Google's permissions page")}. Using it also means agreeing to the ${a("https://www.youtube.com/t/terms", "YouTube Terms of Service")}, and ${a("https://policies.google.com/privacy", "Google's Privacy Policy")} applies.</p>
+<p>Lucrit Studio's use of information received from Google APIs follows the ${a("https://developers.google.com/terms/api-services-user-data-policy", "Google API Services User Data Policy")}, including the Limited Use requirements.</p>
+<h2>How long, and deleting it</h2>
+<p>We keep account details while the account exists. To see, fix or delete yours, email ${a("mailto:lucritscripts@gmail.com", "lucritscripts@gmail.com")} from the address on your account.</p>
+<h2>Changes</h2><p>If this changes, we'll update this page and the date at the top.</p>
+</main></body></html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });
+}
 
 /**
  * GET /adframe?s=<size> — one Adsterra banner, alone on a page (banners.js puts
@@ -7786,6 +7881,7 @@ export default {
       // to the home page before any script ran.
       if (url.pathname === "/sitemap.xml") return handleSitemap(env);
       if (url.pathname === "/adframe") return handleAdFrame(url);
+      if (/^\/privacy\/?$/.test(url.pathname)) return harden(handlePrivacy());
       const spa = APP_ROUTES.some((re) => re.test(url.pathname));
       let raw = await env.ASSETS.fetch(spa ? new Request(new URL("/", url), request) : request);
       if (spa || url.pathname === "/" || url.pathname === "/index.html") raw = await seoShell(raw, url, env);

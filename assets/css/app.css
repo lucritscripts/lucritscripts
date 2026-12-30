@@ -3243,3 +3243,4 @@ div.yt__tile { cursor: default; } div.yt__tile:hover { border-color: var(--line)
 }
 .yt__updates { margin-bottom: 14px; }
 button.yt__live { width: 100%; margin-bottom: 14px; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.yt__code { display: inline-block; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); overflow-wrap: anywhere; user-select: all; }

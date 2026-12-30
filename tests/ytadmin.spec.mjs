@@ -225,6 +225,8 @@ check("changing the title takes the approval back", !p.approvedAt && st("approva
 await review("package", "approve", { visibility: "public", aiLabel: true });
 
 console.log("\nUploading");
+await tick(); check("automatic upload is off until he turns it on", /Automatic upload is off/.test(st("upload").note));
+await call("POST", Y + "/settings", { autoUpload: "on" }); await run("start");
 await tick(); check("YouTube not connected: waits, with a way round", /YouTube Studio/.test(st("upload").note));
 env.YOUTUBE_CLIENT_ID = "cid"; env.YOUTUBE_CLIENT_SECRET = "csecret";
 const go = (await call("POST", Y + "/youtube/connect", {})).data.url, state = new URL(go).searchParams.get("state");
@@ -249,6 +251,35 @@ S.privacy = "public"; await run("retry"); await tick(); await tick();
 check("both pages checked: Published", p.stages.every((s) => s.state === "completed") && p.group === "completed" && !p.running);
 check("the site's unlock step shows it right away", (await call("GET", "/api/config", undefined, "")).data.social.youtubeVideo.endsWith("NEWvideo123"));
 check("a published video is final", (await save({ yt_title: "y" })).status === 400 && (await save({ notes: "Did well" })).ok && (await run("redo", { stage: "thumbnail" })).status === 400);
+
+console.log("\nPC uploader");
+{
+  const pcs = "/api/studio/pc", size = PART + 1000, bytes = Buffer.alloc(size, 7), keepP = p;
+  check("no code, no answer", (await call("GET", pcs, undefined, "")).status === 401);
+  check("a code needs the passcode", (await call("POST", Y + "/pc", { on: true }, "")).ok === false);
+  const code = (await call("POST", Y + "/pc", { on: true })).data.code, au = { Authorization: "Bearer " + code };
+  check("only the code's hash is kept", /^lup_[a-f0-9]{48}$/.test(code) && !JSON.stringify(env.DB._raw.prepare("SELECT * FROM yt_settings").all()).includes(code));
+  check("a wrong code is refused", (await call("GET", pcs, undefined, "", { Authorization: "Bearer lup_" + "a".repeat(48) })).status === 401);
+  check("nothing approved, nothing to send", (await call("GET", pcs, undefined, "", au)).data.job === null);
+  check("the code opens nothing else", (await call("GET", Y + "/projects", undefined, "", au)).ok === false);
+  // The finished project again, as if its video were only on his PC.
+  env.DB._raw.exec(`UPDATE yt_projects SET running = 1, youtube_url = '', youtube_id = '', verified = '{}', upload = json_object('prepared', json_extract(upload, '$.prepared')), stages = json_remove(stages, '$.upload', '$.published') WHERE id = '${p.id}'`);
+  env.DB._raw.exec(`UPDATE yt_files SET r2_key = '', size = ${size}, location = 'C:\\Users\\decor\\Videos\\capcut\\FINAL.mp4' WHERE project_id = '${p.id}' AND kind = 'video'`);
+  S.got = Buffer.alloc(0); const opens = () => S.yt.filter((x) => x[0] === "open").length, was = opens();
+  await load(); check("the job is back at the upload", st("upload").state !== "completed" && p.approvedAt > 0, JSON.stringify(p.stages.slice(9)));
+  const job = (await call("GET", pcs, undefined, "", au)).data.job;
+  check("the approved video goes to his PC, with YouTube's address", job?.project === p.id && job.size === size && /FINAL\.mp4$/.test(job.file) && job.url.startsWith("https://www.googleapis.com/upload/") && opens() === was + 1, JSON.stringify(job));
+  await call("GET", pcs, undefined, "", au); check("asking again doesn't open a second upload", opens() === was + 1);
+  await call("POST", pcs, { project: p.id, sent: PART }, "", au); await load(); check("the Studio shows how far it is", /sending it, 99%/.test(st("upload").step), st("upload").step);
+  await call("POST", pcs, { project: p.id, done: true }, "", au); await load(); check("saying done isn't enough: YouTube has to have it", !p.youtubeUrl && st("upload").state !== "completed");
+  await call("POST", pcs, { project: p.id, error: "Your PC can't find it." }, "", au); await load(); check("a problem on the PC shows", st("upload").state === "failed" && /can't find/.test(st("upload").error));
+  check("…and stops it until Retry", (await call("GET", pcs, undefined, "", au)).data.job === null);
+  await run("retry"); check("Retry goes on with the same upload", (await call("GET", pcs, undefined, "", au)).data.job?.url === job.url && opens() === was + 1);
+  S.got = bytes; const end = await call("POST", pcs, { project: p.id, done: true }, "", au); await load();
+  check("finished: YouTube confirmed it, thumbnail set, both pages checked", end.data.url === "https://youtu.be/NEWvideo123" && p.stages.every((s) => s.state === "completed"), JSON.stringify(p.stages.slice(11)));
+  check("a finished video can't be sent again", (await call("POST", pcs, { project: p.id, done: true }, "", au)).status === 409);
+  await call("POST", Y + "/pc", { on: false }); check("disconnect ends the code", (await call("GET", pcs, undefined, "", au)).status === 401);
+}
 
 console.log("\nNewest video on the unlock step");
 const reset = () => env.DB._raw.exec("DELETE FROM cache WHERE k = 'ytlatest:UC95F5VA_tCwKr4PXAreG-NQ'");
