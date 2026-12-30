@@ -6358,19 +6358,21 @@ function ytStages(row, files) {
     const current = open && !isDone;
     if (!isDone) open = false;
     const running = current && row.lease > nowSec() && t.start && !t.end;
-    let state = isDone ? "completed" : !current ? "waiting" : t.error ? "failed" : running || t.busy ? "progress" : "waiting", note = "";
+    // Claude can work ahead, for example edit while the thumbnail waits for approval.
+    const ahead = !current && !isDone && Boolean(YT_CHAT[id]), saved = ahead && done[id], shown = current || (ahead && !saved);
+    let state = isDone || saved ? "completed" : ahead ? (t.error ? "failed" : t.busy === 1 ? "progress" : "waiting") : !current ? "waiting" : t.error ? "failed" : running || t.busy ? "progress" : "waiting", note = "";
     if (current && !running) {
       if (id === "uploads") note = missing.length ? "Add the " + missing.join(" and ") : "Ready. Press Start Production";
       if (id === "analyze" && row.analysis) { state = "review"; note = "Claude couldn't confirm the " + unknown.join(", ") + ". Fill it in below"; }
-      if (id === "thumbnail" && thumb) { state = "review"; note = "Approve the thumbnail. The website listing goes live after that"; }
+      if (id === "thumbnail" && thumb) { state = "review"; note = "The thumbnail is made. Press Approve under it, and the website listing goes live"; }
       if (id === "listing_url" && row.listing_url && !sameThumb) note = "The listing still has the old thumbnail";
       if (id === "approval") { state = "review"; note = "Check everything, pick who can see it, then approve"; }
       if (state === "waiting" && !note && YT_CHAT[id]) note = YT_CHAT[id];
       if (t.wait && state === "waiting") note = t.wait;
       if (id === "thumbnail" && state === "waiting" && review.thumbnail?.state === "changes") note = "You asked for: " + review.thumbnail.note;
     }
-    return { n: i + 1, id, label, state, note, error: current ? t.error || "" : "", start: t.start || 0, end: isDone ? t.end || 0 : 0,
-      progress: isDone ? 100 : current ? t.progress || 0 : 0, step: current ? t.step || "" : "", at: current && t.busy === 1 ? t.at || 0 : 0, tries: t.tries || 0 };
+    return { n: i + 1, id, label: id === "thumbnail" && state === "review" ? "Approve Thumbnail" : label, state, note, error: shown ? t.error || "" : "", start: t.start || 0, end: state === "completed" ? t.end || 0 : 0,
+      progress: state === "completed" ? 100 : shown ? t.progress || 0 : 0, step: shown ? t.step || "" : "", at: shown && t.busy === 1 ? t.at || 0 : 0, tries: t.tries || 0 };
   });
 }
 const ytNow = (stages) => stages.find((s) => s.state !== "completed") || null;
@@ -7065,14 +7067,15 @@ async function handleYtEditor(request, env, { id }) {
   const no = await ytStaff(request, env, { editor: true }); if (no) return no;
   const row = await ytGet(env, id);
   if (!row) return bad(404, "That project doesn't exist.");
-  const now = ytNow(ytStages(row, await ytFiles(env, id))), body = await request.json().catch(() => ({})), action = String(body.action || ""), text = clip(body.step || body.note || "", 300);
+  const stages = ytStages(row, await ytFiles(env, id)), body = await request.json().catch(() => ({})), action = String(body.action || ""), text = clip(body.step || body.note || "", 300);
+  const next = ytNow(stages), now = stages.find((s) => s.id === body.stage && YT_CHAT[s.id] && s.state !== "completed") || next;
   if (action === "note") { if (!text) return bad(400, "Say what happened."); await ytLog(env, row, "Claude", text); return ytAnswer(env, id); }
   if (!now) return bad(400, "This project is finished.");
   // Named by the caller, so a late message can't land on the wrong stage.
   if (body.stage && body.stage !== now.id) return bad(409, `The project is at "${now.label}" now.`);
   if (now.state === "review" && action !== "release") return bad(400, "This stage is waiting for the owner.");
   const t = ytJson(row.stages)[now.id] || {}, at = { start: t.start || nowSec(), tries: t.tries || 0 };
-  if (action === "start" || action === "claim") { await ytMark(env, id, now.id, { ...at, busy: 1, at: nowSec(), step: text || "Started", progress: 1 }); await ytLog(env, row, `${now.label}: started`, text); }
+  if (action === "start" || action === "claim") { await ytMark(env, id, now.id, { ...at, busy: 1, at: nowSec(), step: text || "Started", progress: Math.max(1, Math.min(99, Math.round(Number(body.progress)) || 1)) }); await ytLog(env, row, `${now.label}: started`, text); }
   else if (action === "progress") { await ytMark(env, id, now.id, { ...at, busy: 1, at: nowSec(), step: text || t.step || "", progress: Math.max(1, Math.min(99, Math.round(Number(body.progress)) || t.progress || 1)) }); if (text && text !== t.step) await ytLog(env, row, now.label, text); }
   else if (action === "fail") { if (!text) return bad(400, "Say what went wrong."); await ytMark(env, id, now.id, { ...at, tries: at.tries + 1, error: text }); await ytLog(env, row, `${now.label}: failed`, text, true); }
   else if (action === "release") await ytMark(env, id, now.id, at);

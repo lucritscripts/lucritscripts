@@ -135,7 +135,7 @@ export function createYtPanel({ get, send, onLocked }) {
         <button class="btn btn--primary" data-ytnew>Create New Video Project</button>
       </div>
       ${updates()}
-      ${live.filter((p) => p.stageState === "progress").map((p) => { const s = p.stages.find((x) => x.state === "progress"); return `<button class="yt__now yt__live" data-tone="blue" data-ytopen="${esc(p.id)}"><div><b>Working on now: ${esc(s.label)}</b><span>${esc(p.name)}</span><span>${esc(doing(s))}</span></div>${bar(p.percent)}</button>`; }).join("")}
+      ${live.filter(working).map((p) => { const s = working(p); return `<button class="yt__now yt__live" data-tone="blue" data-ytopen="${esc(p.id)}"><div><b>Working on now: ${esc(s.label)}</b><span>${esc(p.name)}</span><span>${esc(doing(s))}</span></div>${bar(p.percent)}</button>`; }).join("")}
       <div class="stats yt__stats">
         ${[["Active", live.length], ["In production", going], ["Needs you", needs], ["Completed", list.filter((p) => p.group === "completed").length], ["Failed", bad]].map(([k, n]) => `<div class="stat yt__tile"><span class="stat__k">${k}</span><span class="stat__v">${n}</span></div>`).join("")}
       </div>
@@ -144,6 +144,8 @@ export function createYtPanel({ get, send, onLocked }) {
       ${log.length ? `<h3 class="yt__h">Latest activity</h3>${logList(log.slice(0, 8), true)}` : ""}`;
   }
 
+  // The stage being worked on right now, which can be ahead of the one waiting for approval.
+  const working = (p) => p.stages.find((s) => s.state === "progress" && s.at) || p.stages.find((s) => s.state === "progress");
   // What Claude last said it was doing, and how long ago, so old news looks old.
   const doing = (s) => [s.step, s.at ? `updated ${ago(s.at)}` : ""].filter(Boolean).join(" · ");
   const updates = () => `<div class="yt__svc yt__updates"><div><b>Live updates from Claude</b> <span class="yt__pill" data-tone="${helper ? "good" : "dim"}">${helper ? `On until ${esc(clock(helper))}` : "Off"}</span>
@@ -277,7 +279,7 @@ export function createYtPanel({ get, send, onLocked }) {
     const redo = (stage, text, has = true) => done || !has ? "" : `<button class="btn btn--ghost btn--xs" data-ytredo="${stage}">${text}</button>`;
     const part = (id, title, html) => `<section class="yt__part" data-ytpart="${id}"><h3 class="yt__h" tabindex="-1">${title}</h3>${html}</section>`;
     const thumb = first(p, "thumbnail"), voice = first(p, "voiceover"), video = first(p, "video"), clips = of(p, "gameplay"), gui = of(p, "gui");
-    const running = p.running && now;
+    const running = p.running && now, live = working(p);
     return `
       <button class="btn btn--ghost btn--xs" data-ytback>← Studio</button>
       <header class="yt__phead"><div><h3>${esc(p.name)}</h3>
@@ -286,6 +288,7 @@ export function createYtPanel({ get, send, onLocked }) {
           : `<button class="btn btn--primary" data-ytrun="start"${busy ? " disabled" : ""}>${now.n > 2 ? "Continue Production" : "Start Production"}</button>`}</div></header>
       <div class="yt__now" data-tone="${now ? STATE[now.state][1] : "good"}"><div><b>${now ? `Stage ${now.n} of 14: ${esc(now.label)}` : "Published. All 14 stages are done"}</b>
         <span>${esc(now ? now.error || now.note || (now.state === "progress" ? doing(now) : now.step) || (running ? "Starting" : "Paused") : "")}</span></div>${bar(p.percent)}</div>
+      ${live && live !== now ? `<div class="yt__now yt__live" data-tone="blue"><div><b>Working on now: ${esc(live.label)}</b><span>${esc(doing(live))}</span></div>${bar(live.progress)}</div>` : ""}
       ${busy ? `<p class="yt__busy" role="status">${esc(busy.label)} ${bar(busy.pct)}</p>` : ""}
       <div class="yt__work"><div>${tracker(p)}</div>
         <aside><h3 class="yt__h">Activity</h3>${p.log.length ? logList(p.log.slice(0, 40), false) : `<p class="muted">Nothing yet.</p>`}</aside></div>
