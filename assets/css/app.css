@@ -3244,3 +3244,5 @@ div.yt__tile { cursor: default; } div.yt__tile:hover { border-color: var(--line)
 .yt__updates { margin-bottom: 14px; }
 button.yt__live { width: 100%; margin-bottom: 14px; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .yt__code { display: inline-block; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); overflow-wrap: anywhere; user-select: all; }
+.site-legal { margin-top: 28px; text-align: center; font-size: 0.86rem; color: var(--muted, #93a1ba); position: relative; z-index: 3; }
+.site-legal a { color: inherit; text-decoration: underline; text-underline-offset: 3px; display: inline-block; padding: 10px 4px; }

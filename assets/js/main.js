@@ -747,6 +747,8 @@ for (const [box, spot] of [[".library", ".library__results"], ["#game-page .shee
 }
 // Seven more (29 Dec, "add more banners"): the end of five home sections, and
 // the foot of game and script pages.
+// Google and YouTube both want these findable from the home page.
+[...document.querySelectorAll("#content .chapter__stage")].at(-1)?.insertAdjacentHTML("beforeend", `<p class="site-legal"><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a></p>`);
 const stages = [...document.querySelectorAll("#content .chapter__stage")].slice(1, -2); // not the hero, the publish form or the ending
 for (const stage of stages) if (!stage.querySelector(".library")) mountBanner(stage);
 for (const id of ["game-page", "script"]) mountBanner(document.querySelector(`#${id} .sheet__panel`));

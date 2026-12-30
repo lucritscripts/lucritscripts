@@ -7353,6 +7353,33 @@ function handlePrivacy() {
 </main></body></html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });
 }
 
+/** GET /terms — plain words. YouTube's audit asks for a terms page. */
+function handleTerms() {
+  const css = "body{margin:0;background:#060912;color:#dfe7f5;font:17px/1.65 system-ui,sans-serif}main{max-width:720px;margin:0 auto;padding:48px 20px 80px}h1{font-size:2rem;margin:.2em 0}h2{font-size:1.2rem;margin:2em 0 .4em}a{color:#6db3ff}.d{color:#93a1ba}li{margin:.35em 0}";
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terms of Service · Lucrit Scripts</title><meta name="description" content="The rules for using Lucrit Scripts."><link rel="canonical" href="https://lucritscripts.site/terms"><style>${css}</style></head><body><main>
+<p><a href="/">← Lucrit Scripts</a></p><h1>Terms of Service</h1><p class="d">Last updated December 30, 2026</p>
+<p>These are the rules for using lucritscripts.site. By using it, you agree to them. If you don't agree, please don't use the site.</p>
+<h2>Scripts are at your own risk</h2><ul>
+<li>Many scripts here are made by other people. We don't promise that a script works, stays working or is safe.</li>
+<li>Using scripts or executors can break Roblox's rules and get your account banned. That choice, and what comes from it, is yours.</li>
+<li>Never give anyone your Roblox password or a verification code. We will never ask for them.</li></ul>
+<h2>Your account</h2><p>Keep your sign-in private. You're responsible for what's done with your account.</p>
+<h2>If you publish here</h2><ul>
+<li>Only post scripts and pictures that are yours, or that you're allowed to share.</li>
+<li>No viruses, password or cookie stealers, scams, or anything else that harms people or breaks the law.</li>
+<li>Say truthfully what your script does and whether it needs a key.</li>
+<li>What you post stays yours. You let us show it on the site and in our Discord server.</li></ul>
+<p>We can remove a script, or suspend or delete an account, that breaks these rules.</p>
+<h2>Don't misuse the site</h2><p>Don't attack it, overload it, copy its accounts or data, or fake unlocks.</p>
+<h2>Ads and links</h2><p>The site shows ads, and some unlock steps go through other companies. We don't control their sites, and their own terms apply there.</p>
+<h2>YouTube</h2><p>Some pages show YouTube videos. Lucrit Studio, the owner's private upload tool, uses YouTube API Services. By using those features, you also agree to the <a href="https://www.youtube.com/t/terms" rel="noopener noreferrer">YouTube Terms of Service</a>. Our <a href="/privacy">Privacy Policy</a> says how data is handled.</p>
+<h2>Not connected to Roblox</h2><p>Lucrit Scripts isn't made, approved or sponsored by Roblox, YouTube or Google. Their names belong to them.</p>
+<h2>No promises</h2><p>The site is free and comes as it is. It can change, break or go offline at any time. As far as the law allows, we aren't responsible for losses from using the site or a script found on it.</p>
+<h2>Something wrong?</h2><p>To report a script, a copied work or a problem, email <a href="mailto:lucritscripts@gmail.com">lucritscripts@gmail.com</a>.</p>
+<h2>Changes</h2><p>If these rules change, we'll update this page and the date at the top.</p>
+</main></body></html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });
+}
+
 /**
  * GET /adframe?s=<size> — one Adsterra banner, alone on a page (banners.js puts
  * it in a sandboxed frame from the www host). Rebuilt 30 Dec 2026 from the live
@@ -7882,6 +7909,7 @@ export default {
       if (url.pathname === "/sitemap.xml") return handleSitemap(env);
       if (url.pathname === "/adframe") return handleAdFrame(url);
       if (/^\/privacy\/?$/.test(url.pathname)) return harden(handlePrivacy());
+      if (/^\/terms\/?$/.test(url.pathname)) return harden(handleTerms());
       const spa = APP_ROUTES.some((re) => re.test(url.pathname));
       let raw = await env.ASSETS.fetch(spa ? new Request(new URL("/", url), request) : request);
       if (spa || url.pathname === "/" || url.pathname === "/index.html") raw = await seoShell(raw, url, env);
