@@ -218,6 +218,16 @@ check("a description without the listing isn't done", st("metadata").state !== "
 await save({ yt_descr: "Script: {{LISTING_URL}}" }); check("the placeholder fills itself in", p.ytDescr === "Script: " + p.listingUrl); await save({ yt_descr: full });
 await tick(); await tick();
 check("then it waits for him", st("approval").state === "review" && !S.yt.some((x) => x[0] === "open"));
+{
+  const pid = P.split("/").pop(), db = env.DB._raw, was = db.prepare("SELECT * FROM yt_projects WHERE id = ?").get(pid), url = "https://youtu.be/HELDvideo12";
+  check("the pass can say where the video went, and that approves nothing", (await hi(P + "/link", { url })).ok && (await load(), !p.approvedAt && !p.youtubeUrl) && st("approval").state === "review" && /on YouTube already/.test(st("approval").note), JSON.stringify(st("approval")));
+  check("the pass still can't link a script page", (await hi(P + "/link", { url: "https://lucritscripts.site/creations/Lucrit/abcdef12" })).status === 423);
+  check("a stranger can't either", (await call("POST", P + "/link", { url }, "")).ok === false);
+  await review("package", "approve", { visibility: "public", aiLabel: false }); await load();
+  check("his approval then finishes the upload stage by itself", p.youtubeUrl === url && st("upload").state === "completed", JSON.stringify(p.stages.slice(11)));
+  db.prepare(`UPDATE yt_projects SET ${Object.keys(was).map((k) => `"${k}" = ?`).join(", ")} WHERE id = ?`).run(...Object.values(was), pid);
+  await load();
+}
 check("visibility and the AI question must be answered", (await review("package", "approve", { aiLabel: false })).status === 400 && (await review("package", "approve", { visibility: "public" })).status === 400);
 await review("package", "approve", { visibility: "public", aiLabel: false });
 await save({ yt_title: "🔥 [NO KEY] CHOP A TREE SCRIPT" });
@@ -293,7 +303,8 @@ check("…and if it never answered, the watch step still has a video", (await vi
 console.log("\nRunning with the Studio closed");
 env.STUDIO_CRON_TOKEN = "cron-token-that-is-long-enough-too";
 const q = (await call("POST", Y + "/projects", { game: "G", script_name: "Hub", script_code: LUA, keyless: "no" })).data;
-await call("POST", `${Y}/projects/${q.id}/files`, { kind: "gameplay", location: "C:\\a.mp4" });
+await call("POST", `${Y}/projects/${q.id}/files`, { kind: "gameplay", location: "C:\\a.mp4", size: 203607658 });
+check("a file named by its place keeps its size", (await call("GET", `${Y}/projects/${q.id}`)).data.files.some((f) => f.size === 203607658));
 p = q; const P0 = P; void P0;
 const sm = await call("POST", `${Y}/projects/${q.id}/files`, { kind: "frames", name: "f", mime: "image/jpeg", size: jpg.length }); await call("POST", `${Y}/files/${sm.data.fileId}/chunk?n=0`, jpg.toString("base64"));
 await call("POST", `${Y}/projects/${q.id}/run`, { action: "start" });

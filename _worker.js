@@ -6273,7 +6273,7 @@ async function ytStaff(request, env, { editor = false } = {}) {
  * The update pass: the owner turns it on in the Studio, behind the passcode, and
  * for 12 hours this browser may report progress and fill in project text and
  * files. It can't approve, publish, delete, or touch settings, scripts or
- * accounts. One pass at a time; turning it off ends it at once.
+ * accounts. It may say which YouTube video a project became. One pass at a time; turning it off ends it at once.
  */
 const YT_HELPER = "__Host-lucrit-studio", YT_HELPER_HOURS = 12;
 async function ytHelper(request, env) {
@@ -6309,6 +6309,8 @@ const ytFiles = async (env, id) => (await env.DB.prepare(
 const ytWords = (t) => String(t || "").split(/\s+/).filter(Boolean).length;
 const ytJson = (t) => { try { return JSON.parse(t) || {}; } catch { return {}; } };
 const ytReview = (row) => ytJson(row.review);
+/** Drops an upload that isn't needed any more, but not the fact that the package was prepared. */
+const ytPrepared = (row) => { const { prepared } = ytJson(row.upload); return JSON.stringify(prepared ? { prepared } : {}); };
 const ytLines = (t) => String(t || "").split("\n").map((x) => x.replace(/^[-*•✅☑\s]+/, "").trim()).filter(Boolean);
 /** A short fingerprint, so a voiceover knows which narration it was read from. */
 const ytPrint = async (t) => (await sha256Hex(String(t))).slice(0, 16);
@@ -6367,7 +6369,7 @@ function ytStages(row, files) {
       if (id === "analyze" && row.analysis) { state = "review"; note = "Claude couldn't confirm the " + unknown.join(", ") + ". Fill it in below"; }
       if (id === "thumbnail" && thumb) { state = "review"; note = "The thumbnail is made. Press Approve under it, and the website listing goes live"; }
       if (id === "listing_url" && row.listing_url && !sameThumb) note = "The listing still has the old thumbnail";
-      if (id === "approval") { state = "review"; note = "Check everything, pick who can see it, then approve"; }
+      if (id === "approval") { state = "review"; note = review.youtube?.url ? "It's on YouTube already. Approve it here to finish the project" : "Check everything, pick who can see it, then approve"; }
       if (state === "waiting" && !note && YT_CHAT[id]) note = YT_CHAT[id];
       if (t.wait && state === "waiting") note = t.wait;
       if (id === "thumbnail" && state === "waiting" && review.thumbnail?.state === "changes") note = "You asked for: " + review.thumbnail.note;
@@ -6542,9 +6544,10 @@ async function handleYtReview(request, env, { id }) {
   }
   if (!YT_VISIBILITY.includes(body.visibility)) return bad(400, "Pick who can see it: private, unlisted or public.");
   if (typeof body.aiLabel !== "boolean") return bad(400, "Answer YouTube's question about AI first.");
+  const there = ytReview(row).youtube?.url || "";
   await env.DB.batch([
-    ytUpdate(env, id, { approved_at: nowSec(), visibility: body.visibility, ai_label: body.aiLabel ? 1 : 0, review: JSON.stringify({ ...ytReview(row), package: { state: "approved", note, at: nowSec() } }) }),
-    ytLogStmt(env, row, "Final approval given", `Goes to YouTube as ${body.visibility}`),
+    ytUpdate(env, id, { ...(there ? { youtube_url: there, upload: ytPrepared(row) } : {}), approved_at: nowSec(), visibility: body.visibility, ai_label: body.aiLabel ? 1 : 0, review: JSON.stringify({ ...ytReview(row), package: { state: "approved", note, at: nowSec() } }) }),
+    ytLogStmt(env, row, "Final approval given", there ? `Already on YouTube: ${there}` : `Goes to YouTube as ${body.visibility}`),
   ]);
   return ytSettled(env, id);
 }
@@ -6608,8 +6611,9 @@ async function handleYtFileAdd(request, env, { id }) {
     const loc = String(body.location || "").trim().replace(/^"(.*)"$/, "$1");
     const isUrl = /^https:\/\/[^\s]+$/i.test(loc), isPath = /^([a-z]:[\\/]|\/|~\/)/i.test(loc);
     if (loc.length > 500 || (!isUrl && !isPath)) return bad(400, "Paste where the file is: a path on your PC (C:\\…) or an https:// link.");
+    const bytes = Number(body.size), known = Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0;
     const nm = clip(body.name || (isPath ? loc.split(/[\\/]/).pop() : loc), 160);
-    await env.DB.prepare(`INSERT INTO yt_files (id, project_id, kind, name, location, at) VALUES (?, ?, ?, ?, ?, ?)`).bind(fid, id, kind, nm, loc, at).run();
+    await env.DB.prepare(`INSERT INTO yt_files (id, project_id, kind, name, size, location, at) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(fid, id, kind, nm, known, loc, at).run();
     await ytFileReady(env, row, { id: fid, kind, name: nm });
     return ytAnswer(env, id);
   }
@@ -7095,14 +7099,20 @@ async function handleStudioPc(request, env, _p, ctx) {
 
 /** POST { url } links a script that is on the site already, or a video already on YouTube. */
 async function handleYtLink(request, env, { id }) {
-  const no = await ytStaff(request, env); if (no) return no;
+  // The update pass may report where a video went, which approves nothing. A script page still needs the passcode.
+  const pass = await ytStaff(request, env, { editor: true }); if (pass) return pass;
+  const url = String((await request.json().catch(() => ({}))).url || "").trim(), yt = youtubeUrl(url, "video");
+  if (!yt) { const no = await ytStaff(request, env); if (no) return no; }
   const row = await ytGet(env, id);
   if (!row) return bad(404, "That project doesn't exist.");
-  const url = String((await request.json().catch(() => ({}))).url || "").trim(), yt = youtubeUrl(url, "video");
   if (yt) {
-    if (!row.approved_at) return bad(400, "Give the final approval first.");
+    if (!row.approved_at && !row.youtube_url) {
+      // Uploaded before the button was pressed: keep the link, and the final approval finishes the project.
+      await env.DB.batch([ytUpdate(env, id, { review: JSON.stringify({ ...ytReview(row), youtube: { url: yt, at: nowSec() } }) }), ytLogStmt(env, row, "YouTube link saved, waiting for the final approval", yt)]);
+      return ytSettled(env, id);
+    }
     if (row.youtube_url) return bad(400, "This project has its YouTube link.");
-    await env.DB.batch([ytUpdate(env, id, { youtube_url: yt, upload: "{}" }), ytLogStmt(env, row, "YouTube link added", yt)]);
+    await env.DB.batch([ytUpdate(env, id, { youtube_url: yt, upload: ytPrepared(row) }), ytLogStmt(env, row, "YouTube link added", yt)]);
     return ytSettled(env, id);
   }
   const m = url.match(/\/creations\/[^/]+\/([A-Za-z0-9_-]{4,40})\/?(?:[?#].*)?$/);
