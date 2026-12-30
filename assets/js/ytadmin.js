@@ -149,8 +149,8 @@ export function createYtPanel({ get, send, onLocked }) {
   const working = (p) => p.stages.find((s) => s.state === "progress" && s.at) || p.stages.find((s) => s.state === "progress");
   // What Claude last said it was doing, and how long ago, so old news looks old.
   const doing = (s) => [s.step, s.at ? `updated ${ago(s.at)}` : ""].filter(Boolean).join(" · ");
-  const updates = () => `<div class="yt__svc yt__updates"><div><b>Live updates from Claude</b> <span class="yt__pill" data-tone="${helper ? "good" : "dim"}">${helper ? `On until ${esc(clock(helper))}` : "Off"}</span>
-      <p class="muted">${helper ? "Claude posts each step here from chat as it works." : "Turn this on in the Chrome that Claude uses. It then posts each step here and fills in the text for 12 hours. It can't approve, publish or delete."}</p></div>
+  const updates = () => `<div class="yt__svc yt__updates"><div><b>Live updates from Claude</b> <span class="yt__pill" data-tone="${helper ? "good" : "dim"}">${helper ? "On" : "Off"}</span>
+      <p class="muted">${helper ? "Claude can come in and post each step from this Chrome until you turn this off. It can't approve, publish or delete." : "Turn this on in the Chrome that Claude uses. It then posts each step here and fills in the text. It stays on until you turn it off, even after the passcode locks. It can't approve, publish or delete."}</p></div>
       <button class="btn ${helper ? "btn--ghost" : "btn--primary"} btn--sm" data-ythelper="${helper ? 0 : 1}">${helper ? "Turn off" : "Turn on"}</button></div>`;
 
   function history() {

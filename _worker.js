@@ -6195,7 +6195,7 @@ const YT_MANY = new Set(["gameplay", "gui", "frames", "still", "short"]);   // t
 const YT_IMAGE = /^image\/(png|jpeg|webp)$/;
 const YT_STORED = { // small enough to keep in the database: [most bytes, types, most per project]
   voiceover: [8 << 20, /^audio\/(mpeg|mp3|mp4|x-m4a|aac|ogg|wav|x-wav|webm)$/, 1],
-  thumbnail: [2 << 20, YT_IMAGE, 1], gui: [2 << 20, YT_IMAGE, 8], frames: [1 << 20, YT_IMAGE, 12], still: [1 << 20, YT_IMAGE, 24],
+  thumbnail: [310000, YT_IMAGE, 1], gui: [2 << 20, YT_IMAGE, 8], frames: [1 << 20, YT_IMAGE, 12], still: [1 << 20, YT_IMAGE, 24],
 };
 const YT_BIG = { gameplay: 5 * 1024 ** 3, video: 5 * 1024 ** 3, short: 1024 ** 3 };   // kept in R2
 const YT_CLIPS = 12;
@@ -6273,11 +6273,11 @@ async function ytStaff(request, env, { editor = false } = {}) {
 }
 /**
  * The update pass: the owner turns it on in the Studio, behind the passcode, and
- * for 12 hours this browser may report progress and fill in project text and
+ * until it is turned off (a year at most) this browser may report progress and fill in project text and
  * files. It can't approve, publish, delete, or touch settings, scripts or
  * accounts. It may say which YouTube video a project became. One pass at a time; turning it off ends it at once.
  */
-const YT_HELPER = "__Host-lucrit-studio", YT_HELPER_HOURS = 12;
+const YT_HELPER = "__Host-lucrit-studio", YT_HELPER_HOURS = 24 * 365;   // was 12 hours; he asked for a way in that doesn't need him. The passcode keeps its own 30 minutes
 async function ytHelper(request, env) {
   const got = readCookie(request, YT_HELPER);
   if (!got) return 0;
@@ -6623,7 +6623,7 @@ async function handleYtFileAdd(request, env, { id }) {
   }
 
   const size = Number(body.size), mime = String(body.mime || "").toLowerCase(), max = YT_STORED[kind]?.[0] || YT_BIG[kind];
-  if (!Number.isInteger(size) || size < 1 || size > max) return bad(400, `That file is too big. The most is ${max >= 1024 ** 3 ? max / 1024 ** 3 + " GB" : max / 1048576 + " MB"}.`);
+  if (!Number.isInteger(size) || size < 1 || size > max) return bad(400, `That file is too big. The most is ${max >= 1024 ** 3 ? max / 1024 ** 3 + " GB" : max >= 1048576 ? max / 1048576 + " MB" : Math.floor(max / 1000) + " KB"}.`);
   if (YT_STORED[kind]) {
     if (!YT_STORED[kind][1].test(mime)) return bad(400, kind === "voiceover" ? "That isn't an audio file this can keep. ElevenLabs' MP3 works." : "Use a PNG, JPG or WebP image.");
     await ytDrop(env, `ready = 0 AND r2_key = '' AND at < ?`, at - 3600);

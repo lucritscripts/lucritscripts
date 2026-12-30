@@ -110,7 +110,7 @@ await small("frames", jpg, "image/jpeg", "a.mp4 0:00 to 0:36"); await tick();
 check("the stage says Claude does it in chat; no API is called", st("analyze").state === "waiting" && /in chat/.test(st("analyze").note) && !S.claude.length, st("analyze").note);
 check("a made-up pass is refused", (await call("POST", P + "/editor", { action: "start" }, "__Host-lucrit-studio=" + "a".repeat(64))).status === 423);
 const on = await raw("POST", Y + "/helper", { on: true }), pass = on.headers.get("Set-Cookie").split(";")[0];
-check("the owner turns the pass on, for 12 hours, out of the page's reach", /HttpOnly/.test(on.headers.get("Set-Cookie")) && /Max-Age=43200/.test(on.headers.get("Set-Cookie")) && !env.DB._raw.prepare("SELECT value FROM yt_settings WHERE key='helper'").get().value.includes(pass.split("=")[1]));
+check("the owner turns the pass on, for a year, out of the page's reach", /HttpOnly/.test(on.headers.get("Set-Cookie")) && /Max-Age=31536000/.test(on.headers.get("Set-Cookie")) && !env.DB._raw.prepare("SELECT value FROM yt_settings WHERE key='helper'").get().value.includes(pass.split("=")[1]));
 const hi = (path, body, m = "POST") => call(m, path, body, pass);
 const say = async (action, x = {}) => { const r = await hi(P + "/editor", { action, ...x }); if (r.ok) p = r.data; return r; };
 const fill = async (f) => { const r = await hi(P, { rev: p.rev, ...f }); if (r.ok) p = r.data; return r; };
@@ -127,6 +127,10 @@ check("later stages wait their turn", p.stages.slice(3).every((s) => s.state ===
 check("the pass can't approve, publish, delete, or touch settings or the script", (await hi(P + "/review", { item: "thumbnail", decision: "approve", rev: p.rev })).status === 423 && (await hi(P + "/run", { action: "start" })).status === 423
   && (await hi(P, undefined, "DELETE")).status === 423 && (await hi(P + "/link", { url: "x" })).status === 423 && (await hi(Y + "/settings", {})).status === 423 && (await hi(Y + "/settings", undefined, "GET")).status === 423 && (await hi(Y + "/helper", { on: true })).status === 423
   && (await hi(Y + "/projects", { script_code: LUA })).status === 423 && (await fill({ script_code: LUA + " " })).status === 423 && (await hi("/api/admin/overview", undefined, "GET")).status === 423 && (await hi("/api/admin/scripts", undefined, "GET")).status === 423);
+env.DB._raw.exec("CREATE TEMP TABLE gate_was AS SELECT * FROM admin_gate; DELETE FROM admin_gate");
+check("the pass still works after the passcode locks, and the passcode is still asked for the rest", (await hi(P, undefined, "GET")).ok && (await call("GET", Y + "/settings")).status === 423);
+env.DB._raw.exec("INSERT INTO admin_gate SELECT * FROM gate_was");
+check("a thumbnail too big for the website is refused when it's added", (await hi(P + "/files", { kind: "thumbnail", name: "t.jpg", mime: "image/jpeg", size: 354499 })).status === 400);
 check("it can read the list and the project", (await hi(Y + "/projects", undefined, "GET")).data.helper > 0 && (await hi(P, undefined, "GET")).ok);
 
 console.log("\nThumbnail");
@@ -383,7 +387,7 @@ await A.locator('[data-ytrun="start"]').click(); await A.locator('[data-ytrun="p
 await A.locator(".yt__pipe li", { hasText: "Claude does this in chat" }).first().waitFor();
 check("no page text asks for a Claude key", !/API key/.test(await A.innerText()));
 await A.locator("[name=notes]").fill("Still typing");
-await A.locator("[data-ytback]").click(); await A.locator("[data-ythelper]").click(); await A.locator(".yt__updates", { hasText: "On until" }).waitFor();
+await A.locator("[data-ytback]").click(); await A.locator("[data-ythelper]").click(); await A.locator(".yt__updates", { hasText: "until you turn this off" }).waitFor();
 check("live updates turn on with one press", true);
 const chat = (path, body) => page.evaluate(async ([u, b]) => { const r = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }); return r.json(); }, [path, body]);
 const pid = env.DB._raw.prepare("SELECT id FROM yt_projects ORDER BY created_at DESC, rowid DESC LIMIT 1").get().id, W = `${Y}/projects/${pid}`;
