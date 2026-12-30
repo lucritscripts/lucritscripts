@@ -1,0 +1,371 @@
+// /admin → YT Automation → AI Production Studio (30 Dec 2026): the 14 stages,
+// what each one waits for, resuming, retries, big uploads, approvals and the
+// page. Every outside service is a stand-in here; none is really called.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chromium } from "playwright";
+import worker from "../_worker.js";
+import { CHROME, freshEnv, serve, counter } from "./harness.mjs";
+
+const PORT = 8173, AT = `http://localhost:${PORT}`;
+const { check, done } = counter();
+const derive = (p) => crypto.pbkdf2Sync(p, Buffer.from("lucrit-admin-v1", "utf8"), 310000, 32, "sha256").toString("hex");
+const hex = (s) => crypto.createHash("sha256").update(s).digest("hex");
+const env = freshEnv(worker, { SITE_URL: "https://lucritscripts.site", ADMIN_PASS_HASH: hex(derive("open-sesame")) });
+
+/* ── stand-ins ── */
+const r2 = new Map(), ups = new Map();
+const R2 = {
+  async createMultipartUpload(key) { const uploadId = "u" + ups.size; ups.set(uploadId, new Map()); return { key, uploadId }; },
+  resumeMultipartUpload(key, uploadId) {
+    return { async uploadPart(n, body) { ups.get(uploadId).set(n, Buffer.from(await new Response(body).arrayBuffer())); return { etag: `e${n}` }; },
+      async complete(parts) { r2.set(key, Buffer.concat(parts.map((p) => ups.get(uploadId).get(p.partNumber)))); ups.delete(uploadId); return { size: r2.get(key).length }; },
+      async abort() { ups.delete(uploadId); } };
+  },
+  async put(k, v) { r2.set(k, Buffer.from(v)); }, async delete(k) { r2.delete(k); },
+  async get(k, o) { const b = r2.get(k); if (!b) return null; const x = o?.range ? b.subarray(o.range.offset, o.range.offset + o.range.length) : b; return { body: new Response(x).body, text: async () => x.toString() }; },
+};
+const jpg = execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=purple:s=1280x720", "-frames:v", "1", "-f", "mjpeg", "-"]);
+const mp3 = crypto.randomBytes(900001);
+const realFetch = globalThis.fetch;
+const S = { claude: [], openai: [], eleven: [], yt: [], fail: {}, privacy: "", feed: "", got: Buffer.alloc(0), dropAt: 0, oembed: 200 };
+const J = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json", ...h } });
+const ANSWERS = {
+  summary: { game: "Chop a Tree and Grow an Egg", script_name: "DJ HUB", keyless: "yes", summary: "0:05 chopping. 0:20 menu open.",
+    features: [{ name: "Auto Chop Trees", evidence: "Farm tab in screenshot", source: "menu", shown_at: "0:05" }, { name: "Auto Hatch Eggs", evidence: "Farm tab", source: "menu", shown_at: "" }, { name: "Fly", evidence: "", source: "menu", shown_at: "" }],
+    moments: [{ clip: "a.mp4", time: "0:05", what: "big hit" }], unsure: ["Home tab isn't shown"] },
+  prompt: { prompt: "A thumbnail with the DJ HUB menu" },
+  intro: { intro: "auto farming and egg automation", how: "It chops the best trees for you and brings the fruit home while you do something else in the game. Your eggs get fed and hatched without a single click, so your pen keeps growing the whole time." },
+  script: { script: Array.from({ length: 60 }, () => "Yo what's good everyone, welcome back.").join(" "), voice: "Casual" },
+  title: { title: "🔥 [NO KEY] [NEW] CHOP A TREE AND GROW AN EGG SCRIPT | AUTO CHOP + AUTO HATCH + MORE!", packed: "Auto Chop and Auto Hatch", tags: ["dj hub", "#auto <chop>", "roblox scripts"], hashtags: ["#Roblox", "DJHub", "#LucritScripts"] },
+};
+globalThis.fetch = async (url, init = {}) => {
+  const u = String(url), body = typeof init.body === "string" ? init.body : null;
+  if (u.startsWith("https://api.anthropic.com/v1/messages")) {
+    if (S.fail.claude) return J({ error: { message: S.fail.claude } }, 529);
+    const q = JSON.parse(body); S.claude.push(q);
+    const key = Object.keys(q.output_config.format.schema.properties).find((k) => ANSWERS[k]) || "summary";
+    return J({ stop_reason: S.stop || "end_turn", content: [{ type: "text", text: JSON.stringify(ANSWERS[q.output_config.format.schema.properties.summary ? "summary" : key]) }] });
+  }
+  if (u.startsWith("https://api.openai.com/v1/images")) { if (S.fail.openai) return J({ error: { message: "slow down" } }, 429); S.openai.push({ u, ...JSON.parse(body) }); return J({ data: [{ b64_json: jpg.toString("base64") }] }); }
+  if (u.startsWith("https://api.elevenlabs.io/v1/text-to-speech")) { S.eleven.push({ u, key: init.headers["xi-api-key"], ...JSON.parse(body) }); return new Response(mp3, { headers: { "Content-Type": "audio/mpeg" } }); }
+  if (u.startsWith("https://api.elevenlabs.io/v2/voices")) return J({ voices: [{ voice_id: "vJarn", name: "Jarnathan", secret: "x" }] });
+  if (u.startsWith("https://api.elevenlabs.io/")) return J({}, S.fail.eleven ? 401 : 200);
+  if (u === "https://oauth2.googleapis.com/token") { const f = Object.fromEntries(new URLSearchParams(init.body)); S.yt.push(["token", f.grant_type, f.refresh_token || f.code]); return J({ access_token: "at", refresh_token: "rt-secret" }); }
+  if (u.includes("/youtube/v3/channels")) return J({ items: [{ snippet: { title: "Lucrit Scripts" } }] });
+  if (u.includes("/upload/youtube/v3/videos")) { S.yt.push(["open", JSON.parse(body), init.headers["X-Upload-Content-Length"]]); return new Response("{}", { headers: { Location: "https://www.googleapis.com/upload/session/1" } }); }
+  if (u === "https://www.googleapis.com/upload/session/1") {
+    const range = init.headers["Content-Range"], total = Number(range.split("/")[1]);
+    if (!range.startsWith("bytes */")) {
+      const at = Number(range.match(/bytes (\d+)/)[1]);
+      if (at !== S.got.length) return new Response("", { status: 400 });
+      if (S.dropAt && at >= S.dropAt) { S.dropAt = 0; return new Response("", { status: 503 }); }
+      S.got = Buffer.concat([S.got, Buffer.from(await new Response(init.body).arrayBuffer())]);
+    }
+    return S.got.length === total ? J({ id: "NEWvideo123" }) : new Response("", { status: 308, headers: S.got.length ? { Range: `bytes=0-${S.got.length - 1}` } : {} });
+  }
+  if (u.includes("/thumbnails/set")) { S.yt.push(["thumb", u, init.headers["Content-Type"], init.body.length]); return J({}); }
+  if (u.includes("/youtube/v3/videos?")) return J({ items: [{ status: { uploadStatus: "processed", privacyStatus: S.privacy || "public" }, snippet: { title: "T" } }] });
+  if (u.startsWith("https://www.youtube.com/oembed")) return J({ title: "T" }, S.oembed);
+  if (u.startsWith("https://www.youtube.com/feeds")) return S.feed ? new Response(S.feed) : new Response("", { status: 500 });
+  return realFetch(url, init);
+};
+
+let ip = 0, cookie = "";
+const raw = (method, path, body, ck = cookie, headers = {}) => worker.fetch(new Request("https://lucrit.test" + path, {
+  method, headers: { "Content-Type": "application/json", "CF-Connecting-IP": `203.0.113.${++ip % 250}`, ...(ck ? { Cookie: ck } : {}), ...(Buffer.isBuffer(body) ? { "Content-Length": String(body.length) } : {}), ...headers },
+  body: body === undefined ? undefined : typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body) }), env, { waitUntil() {} });
+const call = async (...a) => { const r = await raw(...a); return { status: r.status, ...(await r.json()) }; };
+const Y = "/api/admin/yt";
+
+console.log("\nLocked down");
+const fake = "yt_000000000000", ff = "yf_0000000000000000";
+for (const [m, p] of [["GET", "/projects"], ["POST", "/projects"], ["GET", `/projects/${fake}`], ["POST", `/projects/${fake}`], ["DELETE", `/projects/${fake}`], ["POST", `/projects/${fake}/run`],
+  ["POST", `/projects/${fake}/review`], ["POST", `/projects/${fake}/files`], ["POST", `/projects/${fake}/link`], ["POST", `/projects/${fake}/editor`], ["POST", `/files/${ff}/chunk`], ["GET", `/files/${ff}`], ["DELETE", `/files/${ff}`],
+  ["GET", "/profile"], ["POST", "/profile"], ["GET", "/integrations"], ["POST", "/integrations"], ["GET", "/settings"], ["POST", "/settings"], ["GET", "/voices"], ["GET", "/queue"], ["POST", "/youtube/connect"], ["GET", "/youtube/callback"], ["GET", "/log"]])
+  check(`${m} ${p.replace(/y[tf]_0+/, ":id")} needs the passcode`, (await call(m, Y + p, m === "POST" ? {} : undefined, "")).status === 423);
+check("a part without its upload token is refused", (await raw("PUT", `${Y}/files/${ff}/part?n=0`, Buffer.from("x"), "")).status === 404);
+check("the background tick needs its token", (await call("POST", "/api/studio/tick", {}, "")).status === 401);
+env.STUDIO_CRON_TOKEN = "short";
+check("…and a short token never works", (await call("POST", "/api/studio/tick", {}, "", { Authorization: "Bearer short" })).status === 401);
+const un = await raw("POST", "/api/admin/unlock", { derived: derive("open-sesame") });
+const staff = un.headers.get("Set-Cookie").split(";")[0]; cookie = staff;
+const up = await raw("POST", "/api/auth/signup", { username: "Lucrit", email: "maker@example.com", authKey: hex("pw") }, "");
+const session = up.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+env.DB._raw.exec(`INSERT INTO executors (id, name, developer, descr, platforms, created_at, updated_at) VALUES ('x_527f', 'Velocity Executor', 'V', 'd', '["PC"]', '2026', '2026')`);
+
+console.log("\nA new project");
+const LUA = 'loadstring(game:HttpGet("https://example.com/dj.lua"))()';
+check("words that aren't Lua aren't a script", (await call("POST", Y + "/projects", { script_code: "hello there my script" })).status === 400);
+let p = (await call("POST", Y + "/projects", { script_code: LUA, details: "KEYLESS, New Update", executor_id: "x_527f" })).data;
+check("created with the 14 stages, in his order", p.stages.map((s) => s.label).join("|") === "Waiting for Uploads|Analyzing Gameplay and Script|Generating Thumbnail|Generating Website Description|Publishing Website Listing|Retrieving Website URL|Writing Video Script|Generating ElevenLabs Voiceover|Editing Video|Generating YouTube Metadata|Preparing YouTube Upload|Awaiting Approval|Uploading to YouTube|Published");
+check("KEYLESS in the details counts", p.keyless === "yes");
+const P = `${Y}/projects/${p.id}`;
+const load = async () => (p = (await call("GET", P)).data);
+const run = async (action, x = {}) => { const r = await call("POST", P + "/run", { action, ...x }); if (r.ok) p = r.data; return r; };
+const tick = () => run("tick");
+const save = async (f) => { const r = await call("POST", P, { rev: p.rev, ...f }); if (r.ok) p = r.data; return r; };
+const review = async (item, decision, x = {}) => { const r = await call("POST", P + "/review", { item, decision, rev: p.rev, ...x }); if (r.ok) p = r.data; return r; };
+const st = (id) => p.stages.find((s) => s.id === id);
+const small = async (kind, buf, mime, name) => {
+  const s = (await call("POST", P + "/files", { kind, name, mime, size: buf.length })); if (!s.ok) return s;
+  let last; for (let n = 0; n < s.data.chunks; n++) last = await call("POST", `${Y}/files/${s.data.fileId}/chunk?n=${n}`, buf.subarray(n * s.data.chunk, (n + 1) * s.data.chunk).toString("base64"));
+  if (last.ok) p = last.data; return { ...last, fileId: s.data.fileId };
+};
+check("can't start without gameplay", /gameplay/.test((await run("start")).error));
+check("a video can't go in without storage, and it says so", (await call("POST", P + "/files", { kind: "gameplay", name: "a.mp4", mime: "video/mp4", size: 1000 })).status === 503);
+check("…but one in his folder counts", (await call("POST", P + "/files", { kind: "gameplay", location: "C:\\Users\\me\\Videos\\Lucrit Studio\\a.mp4" })).ok);
+check("needs a game name or a menu screenshot", (await run("start")).status === 400);
+await small("gui", jpg, "image/jpeg", "farm tab.jpg");
+check("started", (await run("start")).ok && p.running && st("uploads").state === "completed");
+await tick();
+check("no frames: it waits and says what for", st("analyze").state === "waiting" && /frames/i.test(st("analyze").note), st("analyze").note);
+await small("frames", jpg, "image/jpeg", "a.mp4 0:00 to 0:36"); await small("still", jpg, "image/jpeg", "a.mp4 @ 5.0s"); await small("still", jpg, "image/jpeg", "a.mp4 @ 90.0s");
+await tick();
+check("no Claude key: waits, isn't a failure, no pretending", st("analyze").state === "waiting" && /Claude API key/.test(st("analyze").note) && !S.claude.length, st("analyze").note);
+
+console.log("\nAnalysis");
+env.ANTHROPIC_API_KEY = "sk-ant-very-secret";
+S.fail.claude = "Overloaded"; await tick();
+check("a service error is a failed stage with the reason", st("analyze").state === "failed" && /529: Overloaded/.test(st("analyze").error) && p.log[0].failed === 1);
+await tick(); check("a failed stage isn't hammered", !S.claude.length && st("analyze").tries === 1);
+S.fail.claude = ""; await run("retry"); await tick();
+check("retry goes on from there", st("analyze").state === "completed" && p.game === "Chop a Tree and Grow an Egg" && p.scriptName === "DJ HUB", st("analyze").error);
+check("a feature without evidence isn't advertised", p.features === "Auto Chop Trees\nAuto Hatch Eggs");
+check("what couldn't be confirmed is written down", /Home tab isn't shown/.test(p.analysis));
+check("timed", st("analyze").start > 0 && st("analyze").end >= st("analyze").start);
+check("Claude got the frames, the menu and the script", S.claude[0].messages[0].content.filter((c) => c.type === "image").length === 2 && JSON.stringify(S.claude[0]).includes("dj.lua"));
+check("later stages wait their turn", p.stages.slice(3).every((s) => s.state === "waiting"));
+
+console.log("\nThumbnail");
+await tick();
+check("the prompt is written, the picture waits for its key", p.thumbPrompt.startsWith("A thumbnail") && /OpenAI key/.test(st("thumbnail").note));
+env.OPENAI_API_KEY = "sk-openai-secret"; await tick();
+check("drawn from the real menu and gameplay, 16:9", S.openai[0].u.endsWith("/edits") && S.openai[0].images.length === 5 && S.openai[0].size === "1280x720" && S.openai[0].images[0].image_url.startsWith("data:image/jpeg;base64,"));
+check("needs review", st("thumbnail").state === "review" && p.has.thumbnail);
+await tick(); await tick();
+check("nothing goes on without approval", !p.listingId && st("thumbnail").state === "review" && S.openai.length === 1);
+check("asking for changes needs a note", (await review("thumbnail", "changes")).status === 400);
+await review("thumbnail", "changes", { note: "Bigger menu" }); await tick();
+check("changes go to a new prompt and a new picture", JSON.stringify(S.claude.at(-1)).includes("Bigger menu") && S.openai.length === 2 && st("thumbnail").state === "review", st("thumbnail").error);
+check("approving an old copy is refused", (await call("POST", P + "/review", { item: "thumbnail", decision: "approve", rev: p.rev - 1 })).status === 409);
+await review("thumbnail", "approve");
+check("approved", st("thumbnail").state === "completed");
+
+console.log("\nWebsite");
+await tick();
+check("his website layout, 100+ words", /^DJ HUB – Chop a Tree and Grow an Egg Script\n\nIntroducing DJ HUB, a powerful NEW keyless/.test(p.webDescr) && p.webDescr.includes("✅ Auto Hatch Eggs\n✅ And much more!") && p.webDescr.split(/\s+/).length >= 100, p.webDescr);
+await tick();
+check("not signed in to the site: the listing waits", /Sign in to your Lucrit account/.test(st("listing").note) && !env.DB._raw.prepare("SELECT COUNT(*) n FROM scripts").get().n);
+cookie = staff + "; " + session; await run("start"); cookie = staff;
+env.TURNSTILE_SECRET = "x";
+check("the public form still needs its human check", (await call("POST", "/api/scripts", { title: "a", staff: true }, session)).error === "Please complete the human check.");
+await Promise.all([call("POST", P + "/run", { action: "tick" }), call("POST", P + "/run", { action: "tick" })]); await load();
+delete env.TURNSTILE_SECRET;
+const L = env.DB._raw.prepare("SELECT * FROM scripts").all();
+check("two ticks at once publish once", L.length === 1);
+check("the real script, name, game, text and thumbnail", L[0]?.code === LUA && L[0].title === "DJ HUB" && L[0].descr === p.webDescr && L[0].thumbnail.endsWith(jpg.toString("base64").slice(-60)) && L[0].tags === '["AutoChopTrees","AutoHatchEggs","Keyless"]', L[0]?.tags);
+if (!p.listingUrl) await tick();
+check("the public URL is checked and saved", p.listingUrl === `https://lucritscripts.site/creations/Lucrit/${L[0].id.slice(2)}` && st("listing_url").state === "completed");
+
+console.log("\nNarration and voiceover");
+S.stop = "max_tokens"; await tick();
+check("a cut-off answer isn't used", st("narration").state === "failed" && !p.scriptText); S.stop = "";
+await run("retry"); await tick();
+check("written", st("narration").state === "completed" && p.scriptText.length > 1000);
+await tick(); check("no ElevenLabs key: waits", /ElevenLabs key/.test(st("voiceover").note));
+env.ELEVENLABS_API_KEY = "el-very-secret"; await tick();
+check("no voice picked: waits", /Pick your voice/.test(st("voiceover").note));
+check("voices list, names only", JSON.stringify((await call("GET", Y + "/voices")).data) === '[{"id":"vJarn","name":"Jarnathan"}]');
+check("settings are checked", (await call("POST", Y + "/settings", { stability: 4 })).status === 400 && (await call("POST", Y + "/settings", { supportLink: "javascript:1" })).status === 400);
+await call("POST", Y + "/settings", { voiceId: "vJarn", voiceName: "Jarnathan" }); await tick();
+check("read with his settings", S.eleven[0]?.u.includes("/vJarn?") && S.eleven[0].text === p.scriptText && S.eleven[0].voice_settings.similarity_boost === 0.75);
+const vo = p.files.find((f) => f.kind === "voiceover");
+const back = []; let at = 0; while (vo && at < mp3.length) { const b = Buffer.from(await (await raw("GET", `${Y}/files/${vo.id}`, undefined, cookie, { Range: `bytes=${at}-` })).arrayBuffer()); back.push(b); at += b.length; }
+check("saved byte for byte", Buffer.concat(back).equals(mp3));
+await save({ script_text: p.scriptText + " Peace." });
+check("changing the narration asks for a new voiceover", st("voiceover").state === "waiting" && st("narration").state === "completed");
+await tick(); check("…and it's made from the new words", S.eleven.length === 2 && S.eleven[1].text.endsWith("Peace.") && st("voiceover").state === "completed" && p.files.filter((f) => f.kind === "voiceover").length === 1);
+
+console.log("\nEditing");
+await tick();
+check("waits in the editing queue, honestly", st("edit").state === "waiting" && /queue/i.test(st("edit").note));
+env.STUDIO_EDITOR_TOKEN = "editor-token-that-is-long-enough";
+const ed = { Authorization: "Bearer " + env.STUDIO_EDITOR_TOKEN };
+check("the editor sees the job", (await call("GET", Y + "/queue", undefined, "", ed)).data?.[0]?.id === p.id);
+check("…and only what it needs", (await call("POST", P + "/run", { action: "start" }, "", ed)).status === 423 && (await call("GET", Y + "/settings", undefined, "", ed)).status === 423 && (await call("DELETE", P, undefined, "", ed)).status === 423);
+await call("POST", P + "/editor", { action: "claim" }, "", ed); await call("POST", P + "/editor", { action: "progress", step: "Cutting shot 12 of 66", progress: 30 }, "", ed); await load();
+check("its progress shows", st("edit").state === "progress" && st("edit").progress === 30 && st("edit").step.startsWith("Cutting"));
+await tick(); check("a tick doesn't wipe it", st("edit").state === "progress" && st("edit").progress === 30, JSON.stringify(st("edit")));
+await call("POST", P + "/editor", { action: "fail", note: "Clip is missing" }, "", ed); await load();
+check("an editor problem is a failed stage", st("edit").state === "failed" && st("edit").error === "Clip is missing");
+await run("retry");
+env.STUDIO_MEDIA = R2;
+const film = crypto.randomBytes((16 << 20) * 2 + 12345), PART = 16 << 20;
+const s1 = (await call("POST", P + "/files", { kind: "video", name: "final.mp4", mime: "video/mp4", size: film.length }, "", ed)).data;
+const part = (n, tok, b = film.subarray(n * PART, (n + 1) * PART)) => raw("PUT", `${Y}/files/${s1.fileId}/part?n=${n}`, b, "", { "X-Upload-Token": tok });
+check("three parts of 16 MB", s1.parts === 3 && s1.part === PART);
+check("a short part is refused", (await part(0, s1.token, film.subarray(0, 1000))).status === 400);
+check("a wrong token is refused", (await part(0, "nope")).status === 404);
+await part(0, s1.token); await part(2, s1.token);
+check("can't finish with a hole", (await raw("POST", `${Y}/files/${s1.fileId}/finish`, undefined, "", { "X-Upload-Token": s1.token })).status === 400);
+const s2 = (await call("POST", P + "/files", { kind: "video", name: "final.mp4", mime: "video/mp4", size: film.length })).data;
+check("a dropped upload goes on where it stopped", s2.fileId === s1.fileId && s2.have.sort().join() === "0,2");
+check("…and the old token is dead", (await part(1, s1.token)).status === 404);
+await part(1, s2.token); await load();
+check("it doesn't count before it's whole", !p.has.video);
+await raw("POST", `${Y}/files/${s1.fileId}/finish`, undefined, "", { "X-Upload-Token": s2.token }); await load();
+check("saved whole", st("edit").state === "completed" && [...r2.values()][0].equals(film));
+const mid = await raw("GET", `${Y}/files/${s1.fileId}`, undefined, cookie, { Range: "bytes=20000000-20000099" });
+check("it plays, with seeking", mid.status === 206 && Buffer.from(await mid.arrayBuffer()).equals(film.subarray(20000000, 20000100)));
+
+console.log("\nYouTube text and approval");
+await tick();
+check("title, tags and hashtags", p.ytTitle.length <= 100 && p.ytTags === "dj hub, auto chop, roblox scripts" && p.ytHashtags === "#Roblox #DJHub #LucritScripts", p.ytTags + p.ytHashtags);
+check("the real listing and executor links are in it", p.ytDescr.startsWith(`🔗 GET SCRIPT: ${p.listingUrl}\n`) && p.ytDescr.includes("/executors/527f\n") && p.ytDescr.includes("EXECUTOR USED: Velocity Executor") && !/free robux/i.test(p.ytDescr));
+check("his Discord is in it", p.ytDescr.includes("\n\n💬 JOIN THE DISCORD: https://discord.gg/"));
+const full = p.ytDescr; await save({ yt_descr: "No link here" });
+check("a description without the listing isn't done", st("metadata").state !== "completed");
+await save({ yt_descr: "Script: {{LISTING_URL}}" }); check("the placeholder fills itself in", p.ytDescr === "Script: " + p.listingUrl); await save({ yt_descr: full });
+await tick(); await tick();
+check("then it waits for him", st("approval").state === "review" && !S.yt.some((x) => x[0] === "open"));
+check("visibility and the AI question must be answered", (await review("package", "approve", { aiLabel: false })).status === 400 && (await review("package", "approve", { visibility: "public" })).status === 400);
+await review("package", "approve", { visibility: "public", aiLabel: false });
+await save({ yt_title: "🔥 [NO KEY] CHOP A TREE SCRIPT" });
+check("changing the title takes the approval back", !p.approvedAt && st("approval").state === "review");
+await review("package", "approve", { visibility: "public", aiLabel: true });
+
+console.log("\nUploading");
+await tick(); check("YouTube not connected: waits, with a way round", /YouTube Studio/.test(st("upload").note));
+env.YOUTUBE_CLIENT_ID = "cid"; env.YOUTUBE_CLIENT_SECRET = "csecret";
+const go = (await call("POST", Y + "/youtube/connect", {})).data.url, state = new URL(go).searchParams.get("state");
+check("connect asks only for uploading and reading", new URL(go).searchParams.get("scope").split(" ").length === 2 && !go.includes("csecret"));
+const cb = (q) => raw("GET", `${Y}/youtube/callback?${q}`);
+check("a made-up return is refused", (await cb("state=zzz&code=c")).headers.get("Location").endsWith("youtube=expired"));
+check("connected", (await cb(`state=${state}&code=thecode`)).headers.get("Location").endsWith("youtube=connected"));
+check("…once", (await cb(`state=${state}&code=thecode`)).headers.get("Location").endsWith("youtube=expired"));
+check("the key is sealed in the database and never sent out", !JSON.stringify(env.DB._raw.prepare("SELECT * FROM yt_settings").all()).includes("rt-secret") && !JSON.stringify([await call("GET", Y + "/settings"), await call("GET", Y + "/integrations")]).match(/rt-secret|youtubeToken|csecret/));
+S.dropAt = PART; await tick();
+check("a dropped upload is a failure that says so", st("upload").state === "failed" && S.got.length === PART, st("upload").error);
+check("no editing in the middle of an upload", (await save({ yt_title: "x" })).status === 400);
+await run("retry"); await tick();
+check("retry goes on, not from zero", S.yt.filter((x) => x[0] === "open").length === 1 && S.got.equals(film), st("upload").error);
+const o = S.yt.find((x) => x[0] === "open")[1];
+check("sent with his title, visibility, AI label, not for kids", o.snippet.title === p.ytTitle && o.status.privacyStatus === "public" && o.status.containsSyntheticMedia === true && o.status.selfDeclaredMadeForKids === false && o.snippet.tags.length === 3);
+check("with the approved thumbnail", S.yt.some((x) => x[0] === "thumb" && x[1].includes("NEWvideo123") && x[2] === "image/jpeg"));
+check("URL saved", p.youtubeUrl === "https://youtu.be/NEWvideo123" && p.youtubeId === "NEWvideo123");
+S.privacy = "private"; await tick();
+check("locked to private by YouTube: said plainly", st("published").state === "failed" && /hasn't reviewed/.test(st("published").error));
+S.privacy = "public"; await run("retry"); await tick(); await tick();
+check("both pages checked: Published", p.stages.every((s) => s.state === "completed") && p.group === "completed" && !p.running);
+check("the site's unlock step shows it right away", (await call("GET", "/api/config", undefined, "")).data.social.youtubeVideo.endsWith("NEWvideo123"));
+check("a published video is final", (await save({ yt_title: "y" })).status === 400 && (await save({ notes: "Did well" })).ok && (await run("redo", { stage: "thumbnail" })).status === 400);
+
+console.log("\nNewest video on the unlock step");
+const reset = () => env.DB._raw.exec("DELETE FROM cache WHERE k = 'ytlatest:UC95F5VA_tCwKr4PXAreG-NQ'");
+const vid = async () => (await call("GET", "/api/config", undefined, "")).data.social.youtubeVideo;
+S.feed = `<feed><entry><yt:videoId>SHORTshort1</yt:videoId><link rel="alternate" href="https://www.youtube.com/shorts/SHORTshort1"/></entry><entry><yt:videoId>LONGlong111</yt:videoId><link rel="alternate" href="https://www.youtube.com/watch?v=LONGlong111"/></entry></feed>`;
+reset(); check("the newest full video, not a Short", (await vid()).endsWith("LONGlong111"));
+S.feed = ""; reset(); check("YouTube not answering keeps the last one", (await vid()).endsWith("LONGlong111"));
+reset(); env.DB._raw.exec("DELETE FROM cache WHERE k LIKE 'ytlatest:%:last'");
+check("…and if it never answered, the watch step still has a video", (await vid()).endsWith("D3Td8UjaBeg"));
+
+console.log("\nRunning with the Studio closed");
+env.STUDIO_CRON_TOKEN = "cron-token-that-is-long-enough-too";
+const q = (await call("POST", Y + "/projects", { game: "G", script_name: "Hub", script_code: LUA, keyless: "no" })).data;
+await call("POST", `${Y}/projects/${q.id}/files`, { kind: "gameplay", location: "C:\\a.mp4" });
+p = q; const P0 = P; void P0;
+const sm = await call("POST", `${Y}/projects/${q.id}/files`, { kind: "frames", name: "f", mime: "image/jpeg", size: jpg.length }); await call("POST", `${Y}/files/${sm.data.fileId}/chunk?n=0`, jpg.toString("base64"));
+await call("POST", `${Y}/projects/${q.id}/run`, { action: "start" });
+const t1 = await call("POST", "/api/studio/tick", {}, "", { Authorization: "Bearer " + env.STUDIO_CRON_TOKEN });
+const q2 = (await call("GET", `${Y}/projects/${q.id}`)).data;
+check("the background runner moves it on", t1.data.did === 1 && q2.stages[1].state === "completed");
+check("what he typed wins over what Claude read", q2.game === "G" && q2.scriptName === "Hub" && q2.keyless === "no");
+await call("POST", `${Y}/projects/${q.id}/run`, { action: "pause" });
+check("paused means paused", (await call("POST", "/api/studio/tick", {}, "", { Authorization: "Bearer " + env.STUDIO_CRON_TOKEN })).data.did === 0);
+await call("DELETE", `${Y}/projects/${q.id}`);
+
+console.log("\nConnections");
+let ig = (await call("GET", Y + "/integrations")).data;
+check("a key alone isn't 'connected'", ig.find((s) => s.id === "claude").state === "unchecked");
+await call("POST", Y + "/integrations", { id: "media" }); await call("POST", Y + "/integrations", { id: "youtube" }); S.fail.eleven = 1; await call("POST", Y + "/integrations", { id: "elevenlabs" });
+ig = (await call("GET", Y + "/integrations")).data; const ist = (id) => ig.find((s) => s.id === id).state;
+check("storage and YouTube proved, a refused key isn't working", ist("media") === "connected" && ist("youtube") === "connected" && ist("elevenlabs") === "error");
+check("no key ever reaches the page", !/very-secret|openai-secret/.test(JSON.stringify([ig, await call("GET", P), await call("GET", Y + "/log")])));
+let prof = (await call("GET", Y + "/profile")).data;
+check("the editing profile is still there, with versions", /AURA FARMING/.test(prof.data.music) && (await call("POST", Y + "/profile", { base: 1, data: { zooms: "Zoom less" } })).data.version === 2);
+
+console.log("\nIn the browser");
+delete env.STUDIO_CRON_TOKEN; env.STUDIO_MEDIA = R2; env.ANTHROPIC_API_KEY = "";
+execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=10:d=40", "-c:v", "libvpx", "-b:v", "300k", "/tmp/game.webm"]);
+const server = await serve(worker, env, PORT), browser = await chromium.launch({ executablePath: CHROME });
+const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage(), errors = [];
+page.on("pageerror", (e) => errors.push(e.message));
+page.on("console", (m) => { if (m.type() === "error" && /Content Security|Refused/.test(m.text())) errors.push(m.text()); });
+page.on("dialog", (d) => d.accept());
+await page.addInitScript(() => { localStorage.setItem("lucrit:human", JSON.stringify({ at: Date.now(), v: 1 })); window.__lucritNoAdTag = true; window.__ytPoll = 400; });
+await page.goto(AT + "/admin");
+const A = page.locator("#admin");
+const pass = async () => { await A.locator("[name=passcode]").fill("open-sesame"); await A.locator("[data-passform] button").click(); };
+await pass(); await A.locator('[data-admintab="yt"]').click(); await A.locator(".yt__hero").waitFor();
+check("the Studio opens first", (await A.locator(".yt__hero h3").textContent()) === "AI Production Studio");
+await page.screenshot({ path: "/tmp/st-home.png" });
+for (const s of ["history", "profile", "settings", "integrations", "log", "studio"]) {
+  await A.locator(`[data-ytsection="${s}"]`).click(); await A.locator(`[data-ytsection="${s}"].is-on`).waitFor(); await page.waitForTimeout(150);
+  check(`${s} opens`, (await A.locator(".yt__main").innerText()).trim().length > 20 && !(await A.locator(".yt__main .note--warn").count()));
+  if (s === "integrations") await page.screenshot({ path: "/tmp/st-int.png" });
+}
+await A.locator("[data-ytnew]").click();
+await A.locator("[data-ytluafile]").setInputFiles({ name: "hub.lua", mimeType: "text/plain", buffer: Buffer.from(LUA) });
+await page.waitForFunction((x) => document.querySelector("[name=script_code]").value === x, LUA);
+await A.locator("[name=game]").fill('Egg <img src=x onerror=alert(1)>'); await A.locator("[name=script_name]").fill("Moon Hub");
+await page.screenshot({ path: "/tmp/st-new.png" });
+await A.locator('[data-ytform="new"] button[type=submit]').click(); await A.locator(".yt__pipe").waitFor();
+check("14 stages on the page, names escaped", await A.locator(".yt__pipe li").count() === 14 && await A.locator(".yt__phead img").count() === 0);
+await A.locator("[data-ytfolder]").setInputFiles("/tmp/game.webm");
+await A.locator('[data-ytfile="gameplay"] .yt__clip').waitFor({ timeout: 60000 });
+const clip = env.DB._raw.prepare("SELECT kind, COUNT(*) n FROM yt_files WHERE project_id = (SELECT id FROM yt_projects ORDER BY created_at DESC, rowid DESC LIMIT 1) AND ready = 1 GROUP BY kind").all();
+check("frames are taken from a video in his folder, which isn't uploaded", clip.find((c) => c.kind === "frames")?.n === 2 && clip.find((c) => c.kind === "still")?.n >= 4 && /Lucrit Studio/.test(await A.locator('[data-ytfile="gameplay"]').innerText()), JSON.stringify(clip));
+const sheet = env.DB._raw.prepare("SELECT data FROM yt_file_chunks WHERE file_id = (SELECT id FROM yt_files WHERE kind = 'frames' ORDER BY rowid DESC LIMIT 1)").get(); fs.writeFileSync("/tmp/st-sheet.jpg", Buffer.from(sheet.data, "base64"));
+const before = r2.size; await A.locator('[data-ytupload="gameplay"]').setInputFiles("/tmp/game.webm");
+await A.locator('[data-ytfile="gameplay"] video').waitFor({ timeout: 60000 });
+await page.waitForFunction(() => document.querySelector('[data-ytfile="gameplay"] video').readyState >= 1);
+check("uploading keeps the original, and it plays", r2.size === before + 1 && [...r2.values()].at(-1).equals(fs.readFileSync("/tmp/game.webm")));
+await A.locator('[data-ytupload="gui"]').setInputFiles([1, 2].map((n) => ({ name: `g${n}.jpg`, mimeType: "image/jpeg", buffer: jpg }))); await A.locator(".yt__shots figure").nth(1).waitFor();
+await A.locator("[name=instructions]").fill("Typing that isn't saved");
+await A.locator('[data-ytrun="start"]').click();
+await page.locator("text=Save your changes first").first().waitFor();
+await A.locator('[data-part="inputs"] button[type=submit]').click(); await A.locator('[data-part="inputs"] [data-ytunsaved]').waitFor({ state: "hidden" });
+await A.locator('[data-ytrun="start"]').click(); await A.locator('[data-ytrun="pause"]').waitFor();
+await A.locator(".yt__pipe li", { hasText: "Claude API key" }).waitFor();
+check("it says what's missing instead of pretending", (await A.locator(".yt__now").innerText()).includes("Claude API key"));
+await A.locator("[name=notes]").fill("Still typing");
+env.ANTHROPIC_API_KEY = "k2";
+await A.locator("[data-ytapprove]").waitFor({ timeout: 20000 });
+check("it goes on by itself while the page is open", await A.locator('.yt__pipe li[data-state="review"]').count() === 1);
+check("…without losing what's being typed", await A.locator("[name=notes]").inputValue() === "Still typing");
+await A.locator(".yt__phead").scrollIntoViewIfNeeded(); await A.locator(".yt__phead").evaluate((n) => n.scrollIntoView()); await page.waitForTimeout(300); await page.screenshot({ path: "/tmp/st-work.png" });
+await A.locator('[data-ytplace="thumbnail"]').click(); await page.waitForTimeout(400); await page.screenshot({ path: "/tmp/st-thumb.png" });
+await page.reload(); await A.locator('[data-admintab="yt"]').click(); await A.locator(".yt__card").first().click(); await A.locator(".yt__pipe").waitFor();
+check("a refresh loses nothing", await A.locator('.yt__pipe li[data-state="review"]').count() === 1 && await A.locator('.yt__pipe li[data-state="completed"]').count() === 2);
+await A.locator("[data-ytapprove]").click(); await page.waitForTimeout(500);
+check("approve needs saved text first, or goes through", await A.locator('.yt__pipe li[data-state="completed"]').count() >= 3);
+await A.locator("[name=yt_title]").fill("Kept through a timeout"); env.DB._raw.exec("DELETE FROM admin_gate");
+await A.locator("[name=passcode]").waitFor({ timeout: 15000 }); await pass(); await A.locator("[name=yt_title]").waitFor();
+check("a passcode timeout doesn't lose the text", await A.locator("[name=yt_title]").inputValue() === "Kept through a timeout");
+await A.locator('[data-part="details"] button[type=submit]').click(); await page.waitForTimeout(400);
+for (const [w, h] of [[390, 844], [768, 1024]]) {
+  await page.setViewportSize({ width: w, height: h }); await page.waitForTimeout(300);
+  const over = () => A.locator(".sheet__panel").evaluate((n) => n.scrollWidth - n.clientWidth);
+  check(`${w}px workspace: nothing runs off the side`, await over() <= 1); await page.screenshot({ path: `/tmp/st-${w}.png` });
+  for (const s of ["studio", "history", "settings", "integrations"]) { await A.locator(`[data-ytsection="${s}"]`).click(); await page.waitForTimeout(300); check(`${w}px ${s}: nothing runs off the side`, await over() <= 1); }
+  await A.locator('[data-ytsection="studio"]').click(); await A.locator(".yt__card").first().click(); await A.locator(".yt__pipe").waitFor();
+}
+await A.locator("[data-ytdelete]").click(); await A.locator(".yt__hero").waitFor(); await page.waitForTimeout(300);
+check("deleting removes its files, storage too", env.DB._raw.prepare("SELECT COUNT(*) n FROM yt_projects").get().n === 1 && r2.size === before);
+await A.locator('[data-admintab="scripts"]').click(); await A.locator(".adm__pills").first().waitFor();
+check("the other tabs still open", await A.locator("[data-ytroot]").count() === 0);
+check("no page errors or CSP blocks", errors.length === 0, errors.join(" | "));
+await browser.close(); server.close(); globalThis.fetch = realFetch;
+process.exit(done() ? 1 : 0);

@@ -16,6 +16,7 @@
 import { esc, fmt, toast, createOverlay } from "./pages.js";
 import { statusBadges, labelBadge, ADMIN_LABELS } from "./data/scripts.js";
 import { listKeys, deleteKey, unlockKey, deleteMany, isExpired, makeKey } from "./keysadmin.js";
+import { createYtPanel } from "./ytadmin.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -100,6 +101,9 @@ export function createAdminPage({ onChanged } = {}) {
   ];
   const SORTS = [["new", "Newest"], ["old", "Oldest"], ["views", "Most views"],
     ["copies", "Most copies"], ["reports", "Most reports"], ["title", "Title A–Z"]];
+
+  // YT Automation draws and handles itself — see ytadmin.js.
+  const yt = createYtPanel({ get, send, onLocked: () => paint() });
 
   /* ------------------------------------------------------------- gate */
 
@@ -206,6 +210,7 @@ export function createAdminPage({ onChanged } = {}) {
       : tab === "executors" ? await get("/api/admin/executors")
       : tab === "queue" ? await get("/api/admin/discord/queue")
       : tab === "social" ? await get("/api/admin/social")
+      : tab === "yt" ? { ok: true, data: [] }
       : await get("/api/admin/reports");
 
     if (rows.status === 423) return passcodeScreen();
@@ -220,7 +225,7 @@ export function createAdminPage({ onChanged } = {}) {
         </div>
       </header>
 
-      <div class="stats">
+      <div class="stats"${tab === "yt" ? " hidden" : ""}>
         ${tile("Accounts", o.users, o.newUsersWeek ? `+${fmt(o.newUsersWeek)} this week` : "")}
         ${tile("Suspended", o.banned)}
         ${tile("Live scripts", o.scripts, o.newScriptsWeek ? `+${fmt(o.newScriptsWeek)} this week` : "")}
@@ -237,12 +242,12 @@ export function createAdminPage({ onChanged } = {}) {
 
       <nav class="tabs" role="tablist">
         ${[["users", "Accounts"], ["scripts", "Scripts"], ["executors", "Executors"],
-           ["queue", "Discord queue"], ["reports", "Reports"], ["keys", "Keys"], ["social", "Unlock tasks"], ["activity", "Activity"]]
+           ["queue", "Discord queue"], ["reports", "Reports"], ["keys", "Keys"], ["social", "Unlock tasks"], ["yt", "YT Automation"], ["activity", "Activity"]]
           .map(([id, label]) => `<button class="tab${tab === id ? " is-on" : ""}"
             data-admintab="${id}" role="tab">${label}</button>`).join("")}
       </nav>
 
-      ${tab === "reports" || tab === "executors" || tab === "queue" || tab === "activity" || tab === "keys" || tab === "social" ? "" : `
+      ${tab === "reports" || tab === "executors" || tab === "queue" || tab === "activity" || tab === "keys" || tab === "social" || tab === "yt" ? "" : `
         <div class="library__search" style="margin:14px 0">
           <input class="library__input" type="search" data-adminq
                  placeholder="${tab === "users" ? "Search name or email" : "Search title, author or game"}"
@@ -259,6 +264,7 @@ export function createAdminPage({ onChanged } = {}) {
         : tab === "activity" ? activityPanel(rows.data)
         : tab === "keys" ? keysPanel(rows.data)
         : tab === "social" ? socialPanel(rows.data)
+        : tab === "yt" ? `<div data-ytroot></div>`
         : !rows.data.length ? `<p class="muted">Nothing here${tab === "scripts" && filter !== "all" ? " for this filter" : ""}.</p>`
         : tab === "users" ? usersTable(rows.data)
         : tab === "scripts" ? scriptsTable(rows.data)
@@ -271,6 +277,8 @@ export function createAdminPage({ onChanged } = {}) {
       if (!sheet.isOpen || tab !== "keys") return clearInterval(keyTimer);
       refreshKeys();
     }, 10000);
+
+    if (tab === "yt") yt.mount($("[data-ytroot]", sheet.body));
 
     // Typing into the search box must not steal focus back on every repaint.
     const box = $("[data-adminq]", sheet.body);

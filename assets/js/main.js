@@ -26,6 +26,7 @@ import { createExecutorsPage } from "./executors.js";
 import { createPublishForm } from "./publish.js";
 import { createUnlockFlowPage } from "./unlockflow.js";
 import { scheduleAds, adsLoaded, adsAllowed } from "./ads.js";
+import { mountBanner } from "./banners.js";
 import { sponsorTap, sponsorPop } from "./adgate.js";
 import { paintDiscord, readDiscordReturn, watchDiscord } from "./discord.js";
 import {
@@ -737,6 +738,18 @@ document.documentElement.classList.add("is-ready");
 
 // Pop-under ads (see ads.js for where they're kept out).
 scheduleAds();
+
+// Adsterra banners: bottom bar, script list, game page, script page (see banners.js).
+mountBanner(document.body, { bar: true });
+for (const [box, spot] of [[".library", ".library__results"], ["#game-page .sheet__panel", ".sheet__body"], ["#script .sheet__panel", ".sheet__body"]]) {
+  const parent = document.querySelector(box);
+  mountBanner(parent, { before: parent?.querySelector(spot) });
+}
+// Seven more (29 Dec, "add more banners"): the end of five home sections, and
+// the foot of game and script pages.
+const stages = [...document.querySelectorAll("#content .chapter__stage")].slice(1, -2); // not the hero, the publish form or the ending
+for (const stage of stages) if (!stage.querySelector(".library")) mountBanner(stage);
+for (const id of ["game-page", "script"]) mountBanner(document.querySelector(`#${id} .sheet__panel`));
 
 // Browsing taps (adgate.js sponsorTap): opening a script from a card or a game
 // from the picker opens one sponsor tab, at most once every ten minutes and
