@@ -3097,7 +3097,9 @@ html.simple-bg #grain { display: none; }
 .yt__loc .muted { font-size: 0.78rem; }
 .yt__file label.btn { cursor: pointer; }
 .yt__file label.btn:focus-within { outline: 2px solid var(--cyan); outline-offset: 2px; }
-.yt__field { display: grid; gap: 6px; margin-bottom: 14px; min-width: 0; }
+.yt__field { display: grid; gap: 6px; align-content: start; margin-bottom: 14px; min-width: 0; }
+.yt__field[hidden] { display: none; }
+.yt__field input[type="datetime-local"] { color-scheme: dark; }
 .yt__field > span { display: flex; justify-content: space-between; gap: 10px; font-size: 0.84rem; color: var(--ink-2); }
 .yt__field i { font-style: normal; font-size: 0.76rem; color: var(--ink-3); }
 .yt__field i.is-over { color: #ff8a95; }

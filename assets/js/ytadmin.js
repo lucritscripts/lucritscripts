@@ -47,7 +47,7 @@ const clock = (secs) => new Date(secs * 1000).toLocaleTimeString([], { hour: "nu
 export function createYtPanel({ get, send, onLocked }) {
   let root = null, section = "studio", open = null, creating = false, version = 0, find = "";
   let asking = null;      // "thumbnail" or "package" while its "what should change" box is open
-  let list = [], executors = [], bigFiles = false, helper = 0, voices = null, folder = "";
+  let list = [], executors = [], bigFiles = false, helper = 0, voices = null, folder = "", lastPlan = {};
   let turn = 0;           // so a slow answer never draws over a newer screen
   let pcCode = "";   // the uploader's code, on screen once and never kept
   let timer = 0, ticking = false, busy = null;   // busy: { label, pct } while files are being read or sent
@@ -84,8 +84,9 @@ export function createYtPanel({ get, send, onLocked }) {
       for (const [name, value] of Object.entries(values)) {
         const f = form.querySelector(`[name="${name}"]`);
         if (f) f.value = value;
+        if (name === "plan_video") form.querySelector("[data-ytplanat]").hidden = !["premiere", "schedule"].includes(value);
       }
-      if (form.dataset.ytkeep === "new") form.closest("details").open = true;
+      const fold = form.closest("details"); if (fold) fold.open = true;
       form.querySelector("[data-ytunsaved]")?.removeAttribute("hidden");
     }
     for (const c of root.querySelectorAll("[data-ytcount]")) count(c);
@@ -150,7 +151,7 @@ export function createYtPanel({ get, send, onLocked }) {
   // What Claude last said it was doing, and how long ago, so old news looks old.
   const doing = (s) => [s.step, s.at ? `updated ${ago(s.at)}` : ""].filter(Boolean).join(" · ");
   const updates = () => `<div class="yt__svc yt__updates"><div><b>Live updates from Claude</b> <span class="yt__pill" data-tone="${helper ? "good" : "dim"}">${helper ? "On" : "Off"}</span>
-      <p class="muted">${helper ? "Claude can come in and post each step from this Chrome until you turn this off. It can't approve, publish or delete." : "Turn this on in the Chrome that Claude uses. It then posts each step here and fills in the text. It stays on until you turn it off, even after the passcode locks. It can't approve, publish or delete."}</p></div>
+      <p class="muted">${helper ? "Claude can come in and post each step from this Chrome until you turn this off. It can't delete anything or change settings, and it only posts videos you set to post without asking." : "Turn this on in the Chrome that Claude uses. It then posts each step here and fills in the text. It stays on until you turn it off, even after the passcode locks. It can't delete anything or change settings, and it only posts videos you set to post without asking."}</p></div>
       <button class="btn ${helper ? "btn--ghost" : "btn--primary"} btn--sm" data-ythelper="${helper ? 0 : 1}">${helper ? "Turn off" : "Turn on"}</button></div>`;
 
   function history() {
@@ -234,6 +235,30 @@ export function createYtPanel({ get, send, onLocked }) {
       <textarea class="yt__code" name="script_code" rows="6" spellcheck="false" placeholder="Paste the script, or load a .lua, .luau or .txt file"${ro}>${esc(v)}</textarea></label>
       <input type="file" data-ytluafile accept=".lua,.luau,.txt,.luac,text/plain" hidden>`;
 
+  // What he picks before a video starts. "Post it" stands in for both approvals.
+  const POST = [["public", "Public right away"], ["premiere", "Premiere"], ["schedule", "Public at a set time"], ["unlisted", "Unlisted"], ["private", "Private"]];
+  const GAPS = [["0", "Public, all at once"], ["15", "Public, 15 minutes apart"], ["30", "Public, 30 minutes apart"], ["60", "Public, 1 hour apart"], ["180", "Public, 3 hours apart"], ["1440", "Public, 1 a day"], ["-1", "Keep them private"]];
+  const localTime = (at) => { if (!at) return ""; const d = new Date(at * 1000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+  const planPick = (name, label, items, v, small = "") => `<label class="yt__field"><span>${label}</span><select class="adm__select" name="${name}">${items.map(([id, l]) => `<option value="${id}"${id === v ? " selected" : ""}>${l}</option>`).join("")}</select>${small ? `<small class="muted">${small}</small>` : ""}</label>`;
+  const YESNO = [["yes", "Yes"], ["no", "No"]], yn = (b) => (b ? "yes" : "no");
+  function planFields(pl, fresh) {
+    const auto = pl.auto ?? fresh, video = pl.video || "public", timed = ["premiere", "schedule"].includes(video);
+    return `<div class="yt__three">
+        ${planPick("plan_auto", "When it's finished", [["yes", "Post it, don't ask me"], ["no", "Ask me first"]], yn(auto))}
+        ${planPick("plan_video", "How the video goes up", POST, video)}
+        <label class="yt__field" data-ytplanat${timed ? "" : " hidden"}><span>Date and time</span><input type="datetime-local" name="plan_at" value="${esc(localTime(pl.at))}"><small class="muted">Your time. For a premiere, leave it empty to start as soon as it's ready.</small></label>
+        ${planPick("plan_shorts", "The 3 Shorts", GAPS, String(pl.shorts ?? 30), "They start after the full video is up.")}
+        ${planPick("plan_notify", "Notify subscribers", YESNO, yn(pl.notify ?? true))}
+        ${planPick("plan_montage", "1-minute montage at the end", YESNO, yn(pl.montage ?? true))}
+        ${planPick("plan_ai", "Label it as AI-made", [["no", "No"], ["yes", "Yes, label it"]], yn(pl.ai), "Only needed if it shows realistic things that never happened.")}</div>
+      <label class="yt__field"><span>Thumbnail idea (optional)</span><textarea name="plan_idea" rows="2" maxlength="600" placeholder="Anything you want in it. Empty: Claude picks something different from the last few.">${esc(pl.idea || "")}</textarea></label>`;
+  }
+  const planFrom = (form) => {
+    const v = (n) => form.elements[n].value, at = v("plan_at") ? Math.round(new Date(v("plan_at")).getTime() / 1000) : 0;
+    return { auto: v("plan_auto") === "yes", video: v("plan_video"), at, shorts: Number(v("plan_shorts")), notify: v("plan_notify") === "yes", montage: v("plan_montage") === "yes", ai: v("plan_ai") === "yes", idea: v("plan_idea") };
+  };
+  const planSays = (pl) => `${POST.find(([id]) => id === pl.video)?.[1] || ""}${pl.at ? `, ${when(pl.at)}` : ""}. Shorts: ${(GAPS.find(([id]) => id === String(pl.shorts))?.[1] || "").toLowerCase()}.`;
+
   const createView = () => `
       <button class="btn btn--ghost btn--xs" data-ytback>← Studio</button>
       <h3 class="yt__title">New video project</h3>
@@ -244,6 +269,9 @@ export function createYtPanel({ get, send, onLocked }) {
         ${luaField("")}
         <div class="yt__three"><label class="yt__field"><span>Special details</span><input name="details" maxlength="300" placeholder="KEYLESS, New Update, Free"></label>${keylessPick("")}${execPick("")}</div>
         <label class="yt__field"><span>Extra instructions (optional)</span><textarea name="instructions" rows="3" maxlength="3000"></textarea></label>
+        <h3 class="yt__h">Posting</h3>
+        ${planFields({ ...lastPlan, at: 0, idea: "", video: lastPlan.video === "schedule" ? "public" : lastPlan.video }, true)}
+        <p class="muted">With "Post it, don't ask me", creating the project is your OK: the script goes on the site and Discord, and the video and Shorts go up the way you picked, with nothing to approve.</p>
         <div class="yt__acts"><button class="btn btn--primary" type="submit">Create project</button><span class="muted">Next you add the gameplay and menu screenshots.</span></div>
       </form>`;
 
@@ -318,6 +346,10 @@ export function createYtPanel({ get, send, onLocked }) {
         ${saveForm("analysis", `${area("features", "Confirmed features, one per line. Only these get advertised", 7, p.features)}${area("analysis", "Project summary", 6, p.analysis)}`)}
         <div class="yt__acts yt__below">${redo("analyze", "Analyze again", Boolean(p.analysis))}</div>`)}
 
+      ${part("plan", "Posting", done ? `<p class="muted">${p.plan.video ? esc(planSays(p.plan)) : "Approved by hand."}</p>` : `<form data-ytform="plan" data-ytkeep="project:${p.id}:plan">
+        ${p.plan.auto ? `<p>${pill("completed", "Posts without asking")} <span class="muted">${esc(planSays(p.plan))}</span></p>` : ""}${planFields(p.plan, false)}
+        <div class="yt__acts yt__save"><button class="btn btn--primary btn--sm" type="submit">Save</button><span class="yt__unsaved" data-ytunsaved hidden>Not saved yet</span></div></form>`)}
+
       ${part("thumbnail", "Thumbnail", `
         ${thumb ? `<img class="yt__big" src="${src(thumb)}" alt="Thumbnail for ${esc(p.name)}">` : `<p class="muted">Not made yet. One thumbnail is used for the website and YouTube.</p>`}
         ${done ? "" : `<div class="yt__acts yt__below">
@@ -370,6 +402,7 @@ export function createYtPanel({ get, send, onLocked }) {
       <p class="muted">End screens and cards can only be added in YouTube Studio. Ask Claude in chat to add your usual ones.</p>`;
     const paste = `<form class="yt__locform" data-ytform="link"><input name="url" required aria-label="YouTube link" placeholder="Uploaded it yourself? Paste the YouTube link"><button class="btn btn--ghost btn--xs" type="submit">Add link</button></form>`;
     if (p.approvedAt) return `<p>${pill("completed", "Approved")} <span class="muted">Goes to YouTube as ${esc(p.visibility)}.</span></p>${now?.id === "upload" ? `<p>${esc(now.error || now.note || now.step || "Uploading")}</p>` : ""}${paste}`;
+    if (now?.id !== "approval" && p.plan.auto) return `<p>${pill("completed", "Approved ahead of time")} <span class="muted">${esc(planSays(p.plan))} There's nothing to approve here.</span></p>${paste}`;
     if (now?.id !== "approval") return `<p class="muted">The final check opens when the video, thumbnail and YouTube text are done. Nothing goes on YouTube before you approve it here.</p>`;
     return `<div class="yt__two2"><div>${video?.stored ? `<video class="yt__big" controls preload="metadata" src="${src(video)}"></video>` : `<p class="muted">Final video: ${esc(video?.location || "")}</p>`}</div>
         <div>${thumb ? `<img class="yt__big" src="${src(thumb)}" alt="Thumbnail">` : ""}</div></div>
@@ -394,7 +427,7 @@ export function createYtPanel({ get, send, onLocked }) {
       if (!r.ok) throw new Error(r.error || "That didn't load.");
       return r.data;
     };
-    const loadList = async () => { const d = await need("/projects"); list = d.projects; executors = d.executors; bigFiles = d.bigFiles; helper = d.helper; };
+    const loadList = async () => { const d = await need("/projects"); list = d.projects; executors = d.executors; bigFiles = d.bigFiles; helper = d.helper; lastPlan = d.lastPlan || {}; };
     try {
       if (open) {
         if (!executors.length || !folder) { await loadList(); folder = (await need("/settings")).folder; }
@@ -603,13 +636,17 @@ export function createYtPanel({ get, send, onLocked }) {
     e.preventDefault();
     const btn = form.querySelector("button[type=submit]"), v = (n) => form.elements[n]?.value ?? "", kind = form.dataset.ytform, P = open && `/projects/${open.id}`;
     if (kind === "new") {
-      const body = {}; for (const f of form.querySelectorAll("[name]")) body[f.name] = f.value;
+      const body = { plan: planFrom(form) }; for (const f of form.querySelectorAll("[name]")) if (!f.name.startsWith("plan_")) body[f.name] = f.value;
       const p = await act("/projects", body, "Project created", { btn, keep: "new" });
       if (p) { creating = false; show(p); }
     } else if (kind === "save") {
       const body = { rev: open.rev };
       for (const f of form.querySelectorAll("[name]")) if (!f.readOnly && !f.disabled && f.value !== was(f)) body[f.name] = f.value;
       show(await act(P, body, "Saved", { btn, keep: form.dataset.ytkeep }));
+    } else if (kind === "plan") {
+      const plan = planFrom(form);
+      if (plan.auto && !open.plan.auto && !confirm(`Post this one without asking you again?\n\n${planSays(plan)}${open.listingId ? "" : " The script also goes on the site and Discord."}`)) return;
+      show(await act(P, { rev: open.rev, plan }, "Posting plan saved", { btn, keep: form.dataset.ytkeep }));
     } else if (kind === "location") show(await act(`${P}/files`, { kind: "video", location: v("location") }, "Saved", { btn }));
     else if (kind === "link") show(await act(`${P}/link`, { url: v("url") }, "Linked", { btn }));
     else if (kind === "changes") { const p = await act(`${P}/review`, { item: form.dataset.item, decision: "changes", note: v("note"), rev: open.rev }, "Sent back", { btn }); if (p) { asking = null; show(p); } }
@@ -645,6 +682,7 @@ export function createYtPanel({ get, send, onLocked }) {
 
   function onChange(e) {
     const m = (s) => e.target.matches(s);
+    if (m("[name=plan_video]")) e.target.form.querySelector("[data-ytplanat]").hidden = !["premiere", "schedule"].includes(e.target.value);
     if (m("[data-ytupload]")) take(e.target.dataset.ytupload, [...e.target.files]);
     else if (m("[data-ytfolder]")) take("gameplay", [...e.target.files], { local: true });
     else if (m("[data-ytluafile]")) {

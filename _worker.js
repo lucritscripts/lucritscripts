@@ -6204,6 +6204,20 @@ const YT_CHUNK = 384 * 1024;                      // bytes per piece in the data
 const YT_CHUNK_B64 = Math.ceil(YT_CHUNK / 3) * 4; // the same piece as base64
 const YT_LEASE = 300;                             // seconds a running stage is left alone
 const YT_VISIBILITY = ["private", "unlisted", "public"];
+/* The posting plan: what he picks before a video is started. With `auto` it is
+ * his approval, given ahead: the thumbnail and the finished video then go out as
+ * picked, with no buttons to press. Only the owner can set or change it. */
+const YT_POST = { public: "Public right away", premiere: "Premiere", schedule: "Public at a set time", unlisted: "Unlisted", private: "Private" };
+const YT_GAPS = [0, 15, 30, 60, 180, 1440, -1];   // minutes between the Shorts; -1 keeps them private
+const ytPlan = (row) => ytJson(row?.plan);
+function ytPlanClean(b) {
+  if (!b || typeof b !== "object") return { error: "The posting plan is missing." };
+  const video = String(b.video || "public"), shorts = Number(b.shorts ?? 30), at = Math.round(Number(b.at)) || 0, timed = video === "schedule" || (video === "premiere" && at);
+  if (!Object.hasOwn(YT_POST, video)) return { error: "Pick how the video goes up." };
+  if (!YT_GAPS.includes(shorts)) return { error: "Pick how far apart the Shorts go up." };
+  if (timed && (at < nowSec() + 600 || at > nowSec() + 366 * 86400)) return { error: "Pick a date and time that's at least 10 minutes from now." };
+  return { plan: { auto: b.auto === true, video, at: timed ? at : 0, shorts, notify: b.notify !== false, montage: b.montage !== false, ai: b.ai === true, idea: clip(String(b.idea || "").trim(), 600) } };
+}
 const YT_PROFILE_KEYS = [
   "style", "capcut", "structure", "transitions", "zooms", "text", "sfx", "music", "sync", "examples", "feedback",
 ];
@@ -6252,6 +6266,8 @@ function ensureYtSchema(env) {
          version INTEGER PRIMARY KEY, at INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '', data TEXT NOT NULL )`,
       `CREATE TABLE IF NOT EXISTS yt_settings ( key TEXT PRIMARY KEY, value TEXT NOT NULL )`,
     ]) await env.DB.prepare(sql).run();
+    const { results: cols } = await env.DB.prepare(`PRAGMA table_info(yt_projects)`).all();
+    if (!(cols || []).some((c) => c.name === "plan")) await env.DB.prepare(`ALTER TABLE yt_projects ADD COLUMN plan TEXT NOT NULL DEFAULT '{}'`).run().catch((e) => { if (!/duplicate column/i.test(e?.message || "")) throw e; });
     await env.DB.prepare(`INSERT OR IGNORE INTO yt_profile (version, at, note, data) VALUES (1, ?, ?, ?)`)
       .bind(nowSec(), YT_PROFILE_SEED_NOTE, JSON.stringify(YT_PROFILE_SEED)).run();
   })();
@@ -6274,8 +6290,8 @@ async function ytStaff(request, env, { editor = false } = {}) {
 /**
  * The update pass: the owner turns it on in the Studio, behind the passcode, and
  * until it is turned off (a year at most) this browser may report progress and fill in project text and
- * files. It can't approve, publish, delete, or touch settings, scripts or
- * accounts. It may say which YouTube video a project became. One pass at a time; turning it off ends it at once.
+ * files. It can't approve, delete, or touch settings, scripts or accounts, and
+ * nothing it does is published unless he picked that ahead (the posting plan). It may say which YouTube video a project became. One pass at a time; turning it off ends it at once.
  */
 const YT_HELPER = "__Host-lucrit-studio", YT_HELPER_HOURS = 24 * 365;   // was 12 hours; he asked for a way in that doesn't need him. The passcode keeps its own 30 minutes
 async function ytHelper(request, env) {
@@ -6377,7 +6393,7 @@ function ytStages(row, files) {
       if (t.wait && state === "waiting") note = t.wait;
       if (id === "thumbnail" && state === "waiting" && review.thumbnail?.state === "changes") note = "You asked for: " + review.thumbnail.note;
     }
-    return { n: i + 1, id, label: id === "thumbnail" && state === "review" ? "Approve Thumbnail" : label, state, note, error: shown ? t.error || "" : "", start: t.start || 0, end: state === "completed" ? t.end || 0 : 0,
+    return { n: i + 1, id, label: id === "thumbnail" && state === "review" ? "Approve Thumbnail" : id === "approval" && ytPlan(row).auto ? "Approved Ahead of Time" : label, state, note, error: shown ? t.error || "" : "", start: t.start || 0, end: state === "completed" ? t.end || 0 : 0,
       progress: state === "completed" ? 100 : shown ? t.progress || 0 : 0, step: shown ? t.step || "" : "", at: shown && t.busy === 1 ? t.at || 0 : 0, tries: t.tries || 0 };
   });
 }
@@ -6398,7 +6414,7 @@ function ytPublic(row, files, full = false) {
     ...base, details: row.details, instructions: row.instructions, scriptCode: row.script_code, keyless: row.keyless, category: row.category,
     executorId: row.executor_id, features: row.features, analysis: row.analysis, facts: ytJson(row.facts), thumbPrompt: row.thumb_prompt,
     webDescr: row.web_descr, listingId: row.listing_id, listingThumb: row.listing_thumb, voicePrompt: row.voice_prompt, scriptText: row.script_text,
-    ytTitle: row.yt_title, ytDescr: row.yt_descr, ytTags: row.yt_tags, ytHashtags: row.yt_hashtags, notes: row.notes, review: ytReview(row),
+    ytTitle: row.yt_title, ytDescr: row.yt_descr, ytTags: row.yt_tags, ytHashtags: row.yt_hashtags, notes: row.notes, review: ytReview(row), plan: ytPlan(row),
     approvedAt: row.approved_at, visibility: row.visibility, aiLabel: Boolean(row.ai_label), youtubeId: row.youtube_id, checks: ytJson(row.verified),
     profileVersion: row.profile_version,
     files: files.map((f) => ({ id: f.id, kind: f.kind, name: f.name, mime: f.mime, size: f.size, location: f.location, stored: Boolean(f.chunks || f.r2_key), at: f.at })),
@@ -6447,18 +6463,27 @@ async function handleYtProjects(request, env) {
   if (request.method === "GET") {
     const { results: rows } = await env.DB.prepare(
       `SELECT id, name, game, script_name, script_code <> '' AS has_code, analysis <> '' AS analysis, features, keyless, web_descr,
-              script_text <> '' AS script_text, yt_title, yt_descr, yt_tags, yt_hashtags, review, facts, stages, running, lease, approved_at, upload,
+              script_text <> '' AS script_text, yt_title, yt_descr, yt_tags, yt_hashtags, review, plan, facts, stages, running, lease, approved_at, upload,
               youtube_url, listing_id, listing_url, listing_thumb, verified, rev, created_at, updated_at
        FROM yt_projects ORDER BY updated_at DESC LIMIT 300`).all();
     const { results: files } = await env.DB.prepare(`SELECT id, project_id, kind, based_on FROM yt_files WHERE ready = 1 AND kind <> 'still' ORDER BY at DESC, rowid DESC`).all();
     const by = new Map();
     for (const f of files || []) { if (!by.has(f.project_id)) by.set(f.project_id, []); by.get(f.project_id).push(f); }
     const { results: ex } = await env.DB.prepare(`SELECT id, name, platforms FROM executors WHERE removed = 0 ORDER BY status = 'working' DESC, name`).all();
-    return ok({ data: { projects: (rows || []).map((r) => ytPublic(r, by.get(r.id) || [])), executors: (ex || []).map((x) => ({ id: x.id, name: x.name, platforms: ytJson(x.platforms) })), bigFiles: Boolean(env.STUDIO_MEDIA), helper: await ytHelper(request, env) } });
+    return ok({ data: { projects: (rows || []).map((r) => ytPublic(r, by.get(r.id) || [])), executors: (ex || []).map((x) => ({ id: x.id, name: x.name, platforms: ytJson(x.platforms) })), bigFiles: Boolean(env.STUDIO_MEDIA), helper: await ytHelper(request, env),
+      lastPlan: ytPlan(await env.DB.prepare(`SELECT plan FROM yt_projects WHERE plan <> '{}' ORDER BY created_at DESC, rowid DESC LIMIT 1`).first()) } });
   }
   const body = await request.json().catch(() => ({}));
   const f = ytClean(body, ["name", "game", "script_name", "details", "instructions", "script_code", "keyless", "executor_id"]);
   if (f.error) return bad(400, f.error);
+  const planned = body.plan === undefined ? { plan: null } : ytPlanClean(body.plan);
+  if (planned.error) return bad(400, planned.error);
+  if (planned.plan) {
+    // Picked ahead, so the listing already knows whose name it goes up under.
+    f.values.plan = JSON.stringify(planned.plan);
+    const user = await currentUser(request, env);
+    if (user) f.values.owner_id = user.id;
+  }
   f.values.name ||= [f.values.script_name, f.values.game].filter(Boolean).join(" · ") || "New video";
   if (/\bkeyless\b|\bno key\b/i.test(f.values.details || "") && !f.values.keyless) f.values.keyless = "yes";
   const id = "yt_" + randomHex(6), at = nowSec(), k = Object.keys(f.values);
@@ -6495,6 +6520,14 @@ async function handleYtProject(request, env, { id }) {
     return bad(409, "This project changed since you opened it. Reload it, then make your edit again.");
   // The script itself is the owner's alone to change.
   if (body.script_code !== undefined) { const only = await ytStaff(request, env); if (only) return only; }
+  if (body.plan !== undefined) {
+    const only = await ytStaff(request, env); if (only) return only;
+    if (row.youtube_url) return bad(400, "This video is on YouTube, so its plan is final.");
+    const { plan, error } = ytPlanClean(body.plan);
+    if (error) return bad(400, error);
+    await env.DB.batch([ytUpdate(env, id, { plan: JSON.stringify(plan), ...ytUnapprove(row, ["package"]) }), ytLogStmt(env, row, "Posting plan saved", `${plan.auto ? "Posts without asking" : "Asks first"}: ${YT_POST[plan.video]}`)]);
+    return ytSettled(env, id);
+  }
   const f = ytClean(body, Object.keys(YT_FIELDS));
   if (f.error) return bad(400, f.error);
   if (f.values.name === "") return bad(400, "Give the project a name.");
@@ -6514,6 +6547,7 @@ async function handleYtProject(request, env, { id }) {
   if (!res) return bad(409, "This project changed while saving. Reload it and try again.");
   await env.DB.batch([ytLogStmt(env, row, "Edited", changed.map((x) => YT_FIELD_NAMES[x]).join(", ")),
     ...(set.approved_at === 0 ? [ytLogStmt(env, row, "Approval cleared", "Something in the approved video changed")] : [])]);
+  await ytAuto(env, id);
   await ytSettle(env, await ytGet(env, id));
   return ytAnswer(env, id);
 }
@@ -6555,6 +6589,27 @@ async function handleYtReview(request, env, { id }) {
   return ytSettled(env, id);
 }
 
+/** Uses the approval he gave ahead, for whatever is waiting for one. */
+async function ytAuto(env, id) {
+  let row = await ytGet(env, id), plan = ytPlan(row);
+  if (!plan.auto || row.youtube_url) return false;
+  let files = await ytFiles(env, id), did = false;
+  const t = files.find((f) => f.kind === "thumbnail"), state = ytReview(row).thumbnail?.state;
+  if (t && state !== "approved" && cleanThumbnail(await ytDataUrl(env, t))) {
+    await env.DB.batch([ytUpdate(env, id, { review: JSON.stringify({ ...ytReview(row), thumbnail: { state: "approved", note: "", ahead: true, at: nowSec() } }) }), ytLogStmt(env, row, "Thumbnail approved", "Picked ahead of time")]);
+    row = await ytGet(env, id); did = true;
+  }
+  if (ytNow(ytStages(row, files))?.id === "approval") {
+    const there = ytReview(row).youtube?.url || "", visibility = ["private", "unlisted"].includes(plan.video) ? plan.video : "public";
+    await env.DB.batch([
+      ytUpdate(env, id, { ...(there ? { youtube_url: there, upload: ytPrepared(row) } : {}), approved_at: nowSec(), visibility, ai_label: plan.ai ? 1 : 0, review: JSON.stringify({ ...ytReview(row), package: { state: "approved", note: "", ahead: true, at: nowSec() } }) }),
+      ytLogStmt(env, row, "Approved ahead of time", `${YT_POST[plan.video]}${there ? `. Already on YouTube: ${there}` : ""}`),
+    ]);
+    did = true;
+  }
+  return did;
+}
+
 /* ──────────────────────────────────────────────────────────── files ── *
  * Pictures and voiceovers fit in the database, in pieces. Videos go to R2
  * (binding STUDIO_MEDIA) in 16 MB parts, so a dropped connection costs one part
@@ -6594,6 +6649,7 @@ async function ytFileReady(env, row, file, by = "") {
     env.DB.prepare(`UPDATE yt_files SET ready = 1, upload_id = '', token = '' WHERE id = ?`).bind(file.id), ytUpdate(env, row.id, un),
     ...(["frames", "still"].includes(file.kind) ? [] : [ytLogStmt(env, row, `${YT_FILE_KINDS[file.kind]} saved`, [file.name, by].filter(Boolean).join(" · "))]),
   ]);
+  await ytAuto(env, row.id);
   await ytSettle(env, await ytGet(env, row.id));
 }
 
@@ -6676,7 +6732,7 @@ async function handleYtFilePart(request, env, { id }) {
 
 /** POST ?n=0… with a small file's piece as base64 text; the last one finishes it. */
 async function handleYtFileChunk(request, env, { id }) {
-  const no = await ytStaff(request, env); if (no) return no;
+  const no = await ytStaff(request, env, { editor: true }); if (no) return no;
   const file = await env.DB.prepare(`SELECT * FROM yt_files WHERE id = ?`).bind(id).first();
   if (!file || file.ready || !file.chunks) return bad(404, "That upload isn't open. Start it again.");
   const n = Number(new URL(request.url).searchParams.get("n") ?? -1);
@@ -6829,6 +6885,8 @@ async function ytGoogle(env) {
 }
 async function ytDoUpload(env, row, files, step) {
   if ((await ytSettings(env)).autoUpload !== "on" && !ytJson(row.upload).session) throw new YtWait("Automatic upload is off. Upload it in YouTube Studio and paste the link below");
+  const plan = ytPlan(row), later = plan.auto && plan.video === "schedule" && plan.at > nowSec() + 60;
+  if (plan.auto && plan.video === "premiere" && !ytJson(row.upload).session && !ytJson(row.upload).id) throw new YtWait("Premieres are set up in YouTube Studio. Upload it there and paste the link below");
   const v = files.find((f) => f.kind === "video"), auth = { Authorization: `Bearer ${await ytGoogle(env)}` }, onPc = !v.r2_key || !env.STUDIO_MEDIA;
   if (onPc && !(await ytPc(env)).hash) throw new YtWait("The final video is on your PC. Set up the PC uploader under Integrations, or upload it in YouTube Studio and paste the link below");
   if (onPc && !v.size) throw new YtWait("The site doesn't know how big the video is. Add it again with its size");
@@ -6839,7 +6897,7 @@ async function ytDoUpload(env, row, files, step) {
     const r = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
       method: "POST", signal: AbortSignal.timeout(30000), headers: { ...auth, "Content-Type": "application/json", "X-Upload-Content-Type": v.mime, "X-Upload-Content-Length": String(v.size) },
       body: JSON.stringify({ snippet: { title: row.yt_title, description: row.yt_descr, tags: row.yt_tags.split(",").map((x) => x.trim()).filter(Boolean), categoryId: "20" },
-        status: { privacyStatus: row.visibility, selfDeclaredMadeForKids: false, containsSyntheticMedia: Boolean(row.ai_label) } }) });
+        status: { ...(later ? { privacyStatus: "private", publishAt: new Date(plan.at * 1000).toISOString() } : { privacyStatus: row.visibility }), selfDeclaredMadeForKids: false, containsSyntheticMedia: Boolean(row.ai_label) } }) });
     const url = r.headers.get("Location");
     if (!r.ok || !url || !/^https:\/\/([a-z0-9-]+\.)*googleapis\.com\//.test(url)) throw ytFail("YouTube", r.status, (await r.json().catch(() => ({}))).error?.message);
     await keep({ session: await ytSeal(env, url), sent: 0 });
@@ -6887,6 +6945,8 @@ async function ytDoUpload(env, row, files, step) {
 
 /* 14 ── both pages, right now. */
 async function ytDoPublished(env, row, files, step) {
+  const plan = ytPlan(row);
+  if (plan.auto && plan.video === "schedule" && plan.at > nowSec()) throw new YtWait("It's on YouTube and goes public at the time you picked");
   await step("Checking both pages", 50);
   const listing = await ytListingCheck(env, row.listing_id), at = nowSec();
   let youtube;
@@ -6901,11 +6961,11 @@ async function ytDoPublished(env, row, files, step) {
   } else {
     const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(row.youtube_url)}`, { signal: AbortSignal.timeout(8000) });
     const v = r.ok ? await r.json().catch(() => ({})) : {};
-    youtube = r.ok && v.title ? { ok: true, note: clip(v.title, 120) } : { ok: false, note: [401, 403].includes(r.status) ? "The video is private, or can't be embedded" : `YouTube doesn't show this video (${r.status})` };
+    youtube = r.ok && v.title ? { ok: true, note: clip(v.title, 120) } : row.visibility === "private" && [401, 403, 404].includes(r.status) ? { ok: true, note: "Private, as you picked" } : { ok: false, note: [401, 403].includes(r.status) ? "The video is private, or can't be embedded" : `YouTube doesn't show this video (${r.status})` };
   }
   await ytUpdate(env, row.id, { verified: JSON.stringify({ listing: { ok: listing.ok, note: listing.note, at }, youtube: { ...youtube, at } }) }).run();
   // The unlock step on the site shows the newest video: no waiting for its next look.
-  if (youtube.ok && (!token || row.visibility === "public")) {
+  if (youtube.ok && !["private", "unlisted"].includes(row.visibility)) {
     const v = { v: `https://www.youtube.com/watch?v=${row.youtube_id || new URL(row.youtube_url).searchParams.get("v") || row.youtube_url.split("/").pop()}` };
     await cachePut(env, "ytlatest:" + DEFAULT_YT_CHANNEL_ID, v, 900);
     await cachePut(env, `ytlatest:${DEFAULT_YT_CHANNEL_ID}:last`, v, 10 * 365 * 86400);
@@ -6919,7 +6979,7 @@ const YT_DO = { analyze: ytInChat("Claude does this in chat"), thumbnail: ytInCh
 const YT_SAYS = { analyze: "Analysis finished", thumbnail: "Thumbnail approved and done", web_descr: "Website description written", voiceover: "Voiceover finished", edit: "Video edited", listing: "Website listing published", listing_url: "Website URL verified", narration: "Narration written",
   metadata: "YouTube title, description and tags written", prepare: "Ready for your approval", upload: "Uploaded to YouTube", published: "Both pages verified", shorts: "All 3 Shorts are made" };
 
-const ytSettled = async (env, id) => { await ytSettle(env, await ytGet(env, id)); return ytAnswer(env, id); };
+const ytSettled = async (env, id) => { await ytAuto(env, id); await ytSettle(env, await ytGet(env, id)); return ytAnswer(env, id); };
 /** Checks off stages whose result was saved from outside the runner: by Claude, an upload, or by hand. */
 async function ytSettle(env, row, stages) {
   row ||= {}; stages ||= ytStages(row, await ytFiles(env, row.id));
@@ -6941,6 +7001,7 @@ async function ytMark(env, id, stage, x) {
 async function ytTick(env, id, ctx) {
   let row = await ytGet(env, id);
   if (!row?.running || row.lease > nowSec()) return false;
+  if (await ytAuto(env, id)) row = await ytGet(env, id);
   let files = await ytFiles(env, id), stages = ytStages(row, files);
   const now = ytNow(stages);
   await ytSettle(env, row, stages);
@@ -6976,6 +7037,7 @@ async function ytTick(env, id, ctx) {
     }
   }
   await env.DB.prepare(`UPDATE yt_projects SET lease = 0 WHERE id = ? AND lease = ?`).bind(id, lease).run();
+  if (went) await ytAuto(env, id);
   return went;
 }
 
@@ -6998,10 +7060,11 @@ async function ytReset(env, id, stage) {
  * tick: do the next stage. retry: clear an error. redo { stage }: make it again.
  */
 async function handleYtRun(request, env, { id }, ctx) {
-  const no = await ytStaff(request, env); if (no) return no;
-  const row = await ytGet(env, id);
+  // The update pass may move a project along only where he picked "post it, don't ask me".
+  const pass = await ytStaff(request, env, { editor: true }); if (pass) return pass;
+  const row = await ytGet(env, id), body = await request.json().catch(() => ({})), action = String(body.action || "");
+  if (!row || !ytPlan(row).auto || !["start", "tick", "retry"].includes(action)) { const no = await ytStaff(request, env); if (no) return no; }
   if (!row) return bad(404, "That project doesn't exist.");
-  const body = await request.json().catch(() => ({})), action = String(body.action || "");
   const files = await ytFiles(env, id), now = ytNow(ytStages(row, files));
   if (action === "tick") {
     const work = ytTick(env, id, ctx);

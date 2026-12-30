@@ -280,6 +280,41 @@ console.log("\nThree Shorts for every video");
   env.DB._raw.exec(`INSERT INTO yt_files SELECT * FROM keep`); env.DB._raw.exec(`UPDATE yt_projects SET approved_at = ${was} WHERE id = '${p.id}'`); await load();
 }
 
+const fetchChunk = (fid) => hi(`${Y}/files/${fid}/chunk?n=0`, jpg.toString("base64"));
+console.log("\nPicked ahead: no approvals");
+{
+  const keepP = p, both = staff + "; " + session, soon = () => Math.floor(Date.now() / 1000) + 7200;
+  const make = (plan, x = {}) => call("POST", Y + "/projects", { script_code: LUA.replace("print", "print "), game: "Pick Ahead", script_name: "Ahead Hub", keyless: "yes", plan, ...x }, both);
+  check("a bad plan is refused", (await make({ auto: true, video: "everyone" })).status === 400 && (await make({ auto: true, video: "schedule", at: 5 })).status === 400 && (await make({ auto: true, shorts: 7 })).status === 400);
+  const q0 = (await make({ auto: true, video: "public", shorts: 30, idea: "Snow and gold" })).data, Q = `${Y}/projects/${q0.id}`; let q = q0;
+  const qst = (id) => q.stages.find((s) => s.id === id), see = async (r) => { if (r?.data?.stages) q = r.data; return r; }, qfill = async (f) => see(await hi(Q, { rev: q.rev, ...f }));
+  check("the plan is kept, and the next form starts from it", q.plan.auto && q.plan.video === "public" && q.plan.idea === "Snow and gold" && (await call("GET", Y + "/projects")).data.lastPlan.shorts === 30);
+  check("only the owner can change it", (await hi(Q, { rev: q.rev, plan: { auto: true, video: "private" } })).status === 423);
+  await hi(Q + "/files", { kind: "gameplay", location: "C:\\a.mp4" }); check("Claude can start it", (await see(await hi(Q + "/run", { action: "start" }))).ok && q.running);
+  await see(await hi(Q, undefined, "GET")); await qfill({ features: "Auto Farm", analysis: "0:05 farming.", web_descr: WEB.replace("DJ HUB", "Ahead Hub") });
+  const f = (await hi(Q + "/files", { kind: "thumbnail", name: "t.jpg", mime: "image/jpeg", size: jpg.length })).data; { const r = await fetchChunk(f.fileId); if (!r.ok) console.log("chunk", JSON.stringify(r).slice(0, 300)); }
+  await see(await hi(Q, undefined, "GET")); check("the thumbnail needs no approval", qst("thumbnail").state === "completed" && q.log.some((l) => l.detail === "Picked ahead of time"), JSON.stringify(qst("thumbnail")));
+  for (let i = 0; i < 3 && !q.listingUrl; i++) await see(await hi(Q + "/run", { action: "tick" }));
+  check("the script goes live by itself, under his name", /creations\/Lucrit\//.test(q.listingUrl), JSON.stringify(q.stages.slice(3, 6)));
+  await qfill({ script_text: "Yo. ".repeat(80), yt_title: "Ahead", yt_descr: "Get it: {{LISTING_URL}}", yt_tags: "a, b", yt_hashtags: "#a" });
+  env.DB._raw.exec(`INSERT INTO yt_files (id, project_id, kind, name, ready, at) VALUES ('yf_00000000000000aa', '${q.id}', 'voiceover', 'v.mp3', 1, 1)`);
+  await hi(Q + "/files", { kind: "video", location: "C:\\final.mp4", size: 5000 });
+  for (let i = 0; i < 3; i++) await see(await hi(Q + "/run", { action: "tick" }));
+  check("the finished video needs no approval either", q.approvedAt > 0 && q.visibility === "public" && !q.stages.some((s) => s.state === "review"), JSON.stringify(q.stages.slice(8)));
+  check("changing something approved doesn't bring the button back", (await qfill({ yt_title: "Ahead 2" })).ok && (await see(await hi(Q + "/run", { action: "tick" }))).ok && q.approvedAt > 0);
+  await see(await hi(Q + "/link", { url: "https://youtu.be/AHEADvid001" })); await see(await hi(Q + "/run", { action: "tick" }));
+  check("the link finishes it, up to the Shorts", q.youtubeUrl.endsWith("AHEADvid001") && qst("published").state === "completed" && qst("shorts").state === "waiting", JSON.stringify(q.stages.slice(11)));
+  check("its plan is final once it's up", (await call("POST", Q, { rev: q.rev, plan: { auto: false } })).status === 400);
+  const ask = (await make({ auto: false, video: "public" }, { script_code: LUA + "\n--2" })).data;
+  check("\"ask me first\" keeps the buttons, and Claude can't start or run it", (await hi(`${Y}/projects/${ask.id}/run`, { action: "tick" })).status === 423 && (await hi(`${Y}/projects/${ask.id}/run`, { action: "start" })).status === 423 && !ask.plan.auto);
+  check("redo and pause still need the passcode", (await hi(Q + "/run", { action: "pause" })).status === 423 && (await hi(Q + "/run", { action: "redo", stage: "edit" })).status === 423);
+  const t = soon(), timed = (await make({ auto: true, video: "schedule", at: t }, { script_code: LUA + "\n--3" })).data;
+  env.DB._raw.exec(`UPDATE yt_projects SET youtube_url = 'https://youtu.be/TIMEDvid001', approved_at = ${t}, running = 1, visibility = 'public' WHERE id = '${timed.id}'`);
+  check("a set time is kept", timed.plan.at === t && timed.plan.video === "schedule");
+  env.DB._raw.exec(`DELETE FROM yt_projects WHERE id IN ('${q.id}', '${ask.id}', '${timed.id}'); DELETE FROM yt_files WHERE project_id = '${q.id}'`);
+  p = keepP; await load();
+}
+
 console.log("\nPC uploader");
 {
   const pcs = "/api/studio/pc", size = PART + 1000, bytes = Buffer.alloc(size, 7), keepP = p;
@@ -366,7 +401,10 @@ await A.locator("[data-ytnew]").click();
 await A.locator("[data-ytluafile]").setInputFiles({ name: "hub.lua", mimeType: "text/plain", buffer: Buffer.from(LUA) });
 await page.waitForFunction((x) => document.querySelector("[name=script_code]").value === x, LUA);
 await A.locator("[name=game]").fill('Egg <img src=x onerror=alert(1)>'); await A.locator("[name=script_name]").fill("Moon Hub");
-await page.screenshot({ path: "/tmp/st-new.png" });
+check("posting without asking is the first choice, and the date shows only when it's needed", await A.locator("[name=plan_auto]").inputValue() === "yes" && !(await A.locator("[name=plan_at]").isVisible()));
+await A.locator("[name=plan_video]").selectOption("schedule"); check("a set time asks for the time", await A.locator("[name=plan_at]").isVisible());
+await A.locator("[name=plan_video]").selectOption("public"); await A.locator("[name=plan_auto]").selectOption("no");
+await page.screenshot({ path: "/tmp/st-new.png", fullPage: true }); await A.locator("[name=plan_idea]").scrollIntoViewIfNeeded(); await page.screenshot({ path: "/tmp/st-plan.png" });
 await A.locator('[data-ytform="new"] button[type=submit]').click(); await A.locator(".yt__pipe").waitFor();
 check("15 stages on the page, names escaped", await A.locator(".yt__pipe li").count() === 15 && await A.locator(".yt__phead img").count() === 0);
 await A.locator("[data-ytfolder]").setInputFiles("/tmp/game.webm");
