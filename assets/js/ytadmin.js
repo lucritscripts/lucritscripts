@@ -47,7 +47,7 @@ const clock = (secs) => new Date(secs * 1000).toLocaleTimeString([], { hour: "nu
 export function createYtPanel({ get, send, onLocked }) {
   let root = null, section = "studio", open = null, creating = false, version = 0, find = "";
   let asking = null;      // "thumbnail" or "package" while its "what should change" box is open
-  let list = [], executors = [], bigFiles = false, voices = null, folder = "";
+  let list = [], executors = [], bigFiles = false, helper = 0, voices = null, folder = "";
   let turn = 0;           // so a slow answer never draws over a newer screen
   let timer = 0, ticking = false, busy = null;   // busy: { label, pct } while files are being read or sent
   // Typing that isn't saved yet. It outlives redraws and the 30-minute
@@ -134,6 +134,8 @@ export function createYtPanel({ get, send, onLocked }) {
           <p><span class="yt__pill" data-tone="${status[0]}">${esc(status[1])}</span></p></div>
         <button class="btn btn--primary" data-ytnew>Create New Video Project</button>
       </div>
+      ${updates()}
+      ${live.filter((p) => p.stageState === "progress").map((p) => { const s = p.stages.find((x) => x.state === "progress"); return `<button class="yt__now yt__live" data-tone="blue" data-ytopen="${esc(p.id)}"><div><b>Working on now: ${esc(s.label)}</b><span>${esc(p.name)}</span><span>${esc(doing(s))}</span></div>${bar(p.percent)}</button>`; }).join("")}
       <div class="stats yt__stats">
         ${[["Active", live.length], ["In production", going], ["Needs you", needs], ["Completed", list.filter((p) => p.group === "completed").length], ["Failed", bad]].map(([k, n]) => `<div class="stat yt__tile"><span class="stat__k">${k}</span><span class="stat__v">${n}</span></div>`).join("")}
       </div>
@@ -141,6 +143,12 @@ export function createYtPanel({ get, send, onLocked }) {
         : empty("No video projects yet", "Create one with your gameplay and script to start.")}
       ${log.length ? `<h3 class="yt__h">Latest activity</h3>${logList(log.slice(0, 8), true)}` : ""}`;
   }
+
+  // What Claude last said it was doing, and how long ago, so old news looks old.
+  const doing = (s) => [s.step, s.at ? `updated ${ago(s.at)}` : ""].filter(Boolean).join(" · ");
+  const updates = () => `<div class="yt__svc yt__updates"><div><b>Live updates from Claude</b> <span class="yt__pill" data-tone="${helper ? "good" : "dim"}">${helper ? `On until ${esc(clock(helper))}` : "Off"}</span>
+      <p class="muted">${helper ? "Claude posts each step here from chat as it works." : "Turn this on in the Chrome that Claude uses. It then posts each step here and fills in the text for 12 hours. It can't approve, publish or delete."}</p></div>
+      <button class="btn ${helper ? "btn--ghost" : "btn--primary"} btn--sm" data-ythelper="${helper ? 0 : 1}">${helper ? "Turn off" : "Turn on"}</button></div>`;
 
   function history() {
     const q = find.trim().toLowerCase(), shown = list.filter((p) => !q || [p.name, p.game, p.scriptName].some((s) => s.toLowerCase().includes(q)));
@@ -193,9 +201,6 @@ export function createYtPanel({ get, send, onLocked }) {
         <h3 class="yt__h">Files and links</h3>
         ${f("folder", "Your gameplay folder", "Where big recordings go when they aren't uploaded here. Claude edits from this folder.")}
         ${f("supportLink", "Support link in YouTube descriptions", "Shown as an ad link. Leave empty to leave it out.")}
-        <label class="yt__field"><span>Thumbnails to copy the style from, one link per line</span><textarea name="styleImages" rows="3">${esc(s.styleImages)}</textarea></label>
-        <h3 class="yt__h">Models</h3>
-        <div class="yt__three">${f("claudeModel", "Claude model")}${f("imageModel", "Image model")}</div>
         <div class="yt__acts yt__save"><button class="btn btn--primary btn--sm" type="submit">Save settings</button><span class="yt__unsaved" data-ytunsaved hidden>Not saved yet</span></div>
       </form>`;
   }
@@ -210,8 +215,8 @@ export function createYtPanel({ get, send, onLocked }) {
               ${s.missing.length ? `<p class="muted">${s.binding ? `Make an R2 bucket in Cloudflare and connect it as ${s.missing.map((k) => `<code>${esc(k)}</code>`).join("")}` : `Add ${s.missing.map((k) => `<code>${esc(k)}</code>`).join(", ")} as ${s.missing.length === 1 ? "a secret" : "secrets"} in Cloudflare`}, then redeploy.</p>` : ""}</div>
             <div class="yt__acts">${s.connect ? `<button class="btn btn--primary btn--xs" data-ytconnect>${s.channel ? "Reconnect" : "Connect YouTube"}</button>` : ""}
             ${s.missing.length ? "" : `<button class="btn btn--ghost btn--xs" data-ytcheck="${s.id}">Check</button>`}</div></div>`).join("")}
-        <div class="yt__svc"><div><b>Video editor</b> <span class="yt__pill" data-tone="blue">Claude in chat</span>
-          <p class="muted">The editor trained on your videos. Finished voiceovers wait in its queue. Ask Claude in chat to edit the next one.</p></div></div>
+        <div class="yt__svc"><div><b>Claude</b> <span class="yt__pill" data-tone="blue">In chat</span>
+          <p class="muted">Watches the footage, writes everything, makes the thumbnail with your ChatGPT, and edits the video. It runs on your Claude plan, so there's no API key to pay for.</p></div></div>
       </div>
       <p class="muted">Keys are kept in Cloudflare and never sent to this page. It only sees whether one is set and whether the service accepted it.</p>`;
   }
@@ -219,7 +224,7 @@ export function createYtPanel({ get, send, onLocked }) {
   /* --------------------------------------------------------- new project */
 
   const execPick = (v) => `<label class="yt__field"><span>Executor used in the video</span><select class="adm__select" name="executor_id"><option value="">Not set</option>${executors.map((x) => `<option value="${esc(x.id)}"${x.id === v ? " selected" : ""}>${esc(x.name)}${x.platforms?.length ? ` (${esc(x.platforms.join(", "))})` : ""}</option>`).join("")}</select></label>`;
-  const keylessPick = (v) => `<label class="yt__field"><span>Keyless</span><select class="adm__select" name="keyless">${[["", "Let Claude check"], ["yes", "Yes, no key"], ["no", "No, needs a key"]].map(([id, l]) => `<option value="${id}"${id === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>`;
+  const keylessPick = (v) => `<label class="yt__field"><span>Keyless</span><select class="adm__select" name="keyless">${[["", "Not sure"], ["yes", "Yes, no key"], ["no", "No, needs a key"]].map(([id, l]) => `<option value="${id}"${id === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>`;
   const luaField = (v, ro = "") => `<label class="yt__field"><span>Roblox script${ro ? "" : ` <button class="btn btn--ghost btn--xs" type="button" data-ytlua>Load a file</button>`}</span>
       <textarea class="yt__code" name="script_code" rows="6" spellcheck="false" placeholder="Paste the script, or load a .lua, .luau or .txt file"${ro}>${esc(v)}</textarea></label>
       <input type="file" data-ytluafile accept=".lua,.luau,.txt,.luac,text/plain" hidden>`;
@@ -229,7 +234,7 @@ export function createYtPanel({ get, send, onLocked }) {
       <h3 class="yt__title">New video project</h3>
       <form data-ytform="new" data-ytkeep="new">
         <div class="yt__three">
-          <label class="yt__field"><span>Roblox game name</span><input name="game" maxlength="90" placeholder="Claude reads it from the menu if you leave it empty"></label>
+          <label class="yt__field"><span>Roblox game name</span><input name="game" maxlength="90" placeholder="Leave it empty if a menu screenshot shows it"></label>
           <label class="yt__field"><span>Script name</span><input name="script_name" maxlength="70"></label></div>
         ${luaField("")}
         <div class="yt__three"><label class="yt__field"><span>Special details</span><input name="details" maxlength="300" placeholder="KEYLESS, New Update, Free"></label>${keylessPick("")}${execPick("")}</div>
@@ -247,7 +252,7 @@ export function createYtPanel({ get, send, onLocked }) {
 
   function tracker(p) {
     return `<ol class="yt__pipe">${p.stages.map((s) => {
-      const text = s.error || s.note || s.step || (s.state === "completed" ? "" : s.state === "waiting" ? "Comes after the stage before it" : "");
+      const text = s.error || s.note || (s.state === "progress" ? doing(s) : s.step) || (s.state === "completed" ? "" : s.state === "waiting" ? "Comes after the stage before it" : "");
       return `<li data-state="${s.state}"><span class="yt__n" aria-hidden="true">${s.state === "completed" ? "✓" : s.state === "failed" ? "!" : s.n}</span>
         <div><button data-ytplace="${PLACE[s.id]}">${esc(s.label)}</button>${pill(s.state)}
           ${text ? `<small>${esc(text)}</small>` : ""}
@@ -280,7 +285,7 @@ export function createYtPanel({ get, send, onLocked }) {
         <div class="yt__acts">${!now ? pill("completed", "Published") : running ? `<button class="btn btn--ghost btn--sm" data-ytrun="pause">Pause</button>`
           : `<button class="btn btn--primary" data-ytrun="start"${busy ? " disabled" : ""}>${now.n > 2 ? "Continue Production" : "Start Production"}</button>`}</div></header>
       <div class="yt__now" data-tone="${now ? STATE[now.state][1] : "good"}"><div><b>${now ? `Stage ${now.n} of 14: ${esc(now.label)}` : "Published. All 14 stages are done"}</b>
-        <span>${esc(now ? now.error || now.note || now.step || (running ? "Starting" : "Paused") : "")}</span></div>${bar(p.percent)}</div>
+        <span>${esc(now ? now.error || now.note || (now.state === "progress" ? doing(now) : now.step) || (running ? "Starting" : "Paused") : "")}</span></div>${bar(p.percent)}</div>
       ${busy ? `<p class="yt__busy" role="status">${esc(busy.label)} ${bar(busy.pct)}</p>` : ""}
       <div class="yt__work"><div>${tracker(p)}</div>
         <aside><h3 class="yt__h">Activity</h3>${p.log.length ? logList(p.log.slice(0, 40), false) : `<p class="muted">Nothing yet.</p>`}</aside></div>
@@ -289,7 +294,7 @@ export function createYtPanel({ get, send, onLocked }) {
         <div class="yt__files">
           <div class="yt__file" data-ytfile="gameplay"><h4>Gameplay video</h4>
             ${clips.map((f) => `<div class="yt__clip">${f.stored ? `<video controls preload="metadata" src="${src(f)}"></video>` : ""}${place(f)}${done ? "" : removeBtn(f)}</div>`).join("") || `<p class="muted">Not added yet.</p>`}
-            ${clips.length ? `<p class="muted">${of(p, "frames").length ? `${of(p, "frames").length} sheets of frames saved for Claude to study` : "No frames saved yet. Pick the clips again so Claude can see them"}</p>` : ""}
+            ${clips.length ? `<p class="muted">${of(p, "frames").length ? `${of(p, "frames").length} sheets of frames saved for Claude to study` : "No frames saved. Claude can still watch the clips in your folder"}</p>` : ""}
             ${done ? "" : `<div class="yt__acts">${bigFiles ? uploadBtn("gameplay", clips.length ? "Upload more" : "Upload videos", "video/*", true) : ""}
               <label class="btn btn--ghost btn--xs${busy ? " is-off" : ""}">Pick from my folder<input type="file" data-ytfolder accept="video/*" multiple${busy ? " disabled" : ""} hidden></label></div>
             <p class="muted">${bigFiles ? "Uploads keep the original here. " : ""}"Pick from my folder" leaves the video on your PC and only saves frames from it. Folder: ${esc(folder)}</p>`}</div>
@@ -314,7 +319,7 @@ export function createYtPanel({ get, send, onLocked }) {
           ${thumb ? `<button class="btn btn--ghost btn--sm" data-ytask="thumbnail">Ask for changes</button>` : ""}
           ${uploadBtn("thumbnail", thumb ? "Replace" : "Upload my own", "image/png,image/jpeg,image/webp")}${redo("thumbnail", "Make a new one", Boolean(thumb))}
           ${thumb ? `<a class="btn btn--ghost btn--xs" href="${src(thumb)}" download="thumbnail.jpg">Download</a>` : ""}</div>${askBox("thumbnail")}
-          ${thumb && !p.listingId && p.review.thumbnail?.state !== "approved" ? `<p class="muted">Check every word in it. Once you approve, Claude writes the website description and the script goes live on Lucrit Scripts.</p>` : ""}`}
+          ${thumb && !p.listingId && p.review.thumbnail?.state !== "approved" ? `<p class="muted">Check every word in it. Once you approve it and the website description is written, the script goes live on Lucrit Scripts.</p>` : ""}`}
         ${saveForm("thumb", area("thumb_prompt", "Thumbnail prompt", 7, p.thumbPrompt))}`)}
 
       ${part("listing", "Website listing", `
@@ -331,7 +336,7 @@ export function createYtPanel({ get, send, onLocked }) {
           ${done ? "" : `<div class="yt__acts">${redo("narration", "Write the narration again", Boolean(p.scriptText))}${redo("voiceover", "Make the voiceover again", Boolean(voice))}${uploadBtn("voiceover", voice ? "Replace" : "Upload my own", "audio/*")}</div>`}</div>`)}
 
       ${part("video", "Final video", `<div class="yt__file" data-ytfile="video">
-          ${video ? `${video.stored ? `<video class="yt__big" controls preload="metadata" src="${src(video)}"></video>` : ""}${place(video)}` : `<p class="muted">Not edited yet. Claude's editor picks it up once the voiceover is ready.</p>`}
+          ${video ? `${video.stored ? `<video class="yt__big" controls preload="metadata" src="${src(video)}"></video>` : ""}${place(video)}` : `<p class="muted">Not edited yet. Claude edits it in chat once the voiceover is ready.</p>`}
           ${done ? "" : `<div class="yt__acts">${bigFiles ? uploadBtn("video", video ? "Replace" : "Upload a finished video", "video/*") : ""}${redo("edit", "Edit it again", Boolean(video))}</div>
           <form class="yt__locform" data-ytform="location"><input name="location" maxlength="500" required aria-label="Where the final video is" placeholder="Or where it is on your PC: C:\\Users\\…"><button class="btn btn--ghost btn--xs" type="submit">Save</button></form>`}</div>`)}
 
@@ -379,7 +384,7 @@ export function createYtPanel({ get, send, onLocked }) {
       if (!r.ok) throw new Error(r.error || "That didn't load.");
       return r.data;
     };
-    const loadList = async () => { const d = await need("/projects"); list = d.projects; executors = d.executors; bigFiles = d.bigFiles; };
+    const loadList = async () => { const d = await need("/projects"); list = d.projects; executors = d.executors; bigFiles = d.bigFiles; helper = d.helper; };
     try {
       if (open) {
         if (!executors.length || !folder) { await loadList(); folder = (await need("/settings")).folder; }
@@ -415,11 +420,25 @@ export function createYtPanel({ get, send, onLocked }) {
    */
   function watch() {
     clearTimeout(timer);
-    if (!open?.running || !root?.isConnected) return;
+    if (!root?.isConnected) return;
+    const wait = window.__ytPoll || 4000;
+    if (!open) {
+      if (section !== "studio" || creating) return;
+      timer = setTimeout(async () => {
+        const mine = turn, r = await get(`${API}/projects`).catch(() => null);
+        if (!root?.isConnected || open || creating || section !== "studio" || mine !== turn) return;
+        if (r && locked(r)) return;
+        const sig = (ps) => JSON.stringify(ps.map((p) => [p.id, p.rev, p.running, p.stages]));
+        if (r?.ok && (sig(r.data.projects) !== sig(list) || r.data.helper !== helper)) return draw();
+        watch();
+      }, wait);
+      return;
+    }
+    if (open.stages?.every((s) => s.state === "completed")) return;
     timer = setTimeout(async () => {
-      if (!root?.isConnected || !open?.running) return;
+      if (!root?.isConnected || !open) return;
       const id = open.id, now = open.stages.find((s) => s.state !== "completed");
-      if (!ticking && now && !["failed", "review"].includes(now.state) && !busy) {
+      if (open.running && !ticking && now && !["failed", "review"].includes(now.state) && !now.at && !busy) {
         ticking = true;
         send(`${API}/projects/${id}/run`, "POST", { action: "tick" }).catch(() => {}).finally(() => { ticking = false; });
       }
@@ -429,7 +448,7 @@ export function createYtPanel({ get, send, onLocked }) {
       const playing = [...root.querySelectorAll("video, audio")].some((m) => !m.paused);
       if (r?.ok && !playing && (r.data.rev !== open.rev || JSON.stringify(r.data.stages) !== JSON.stringify(open.stages) || r.data.log[0]?.id !== open.log[0]?.id || r.data.running !== open.running)) { open = r.data; return draw({ fresh: false }); }
       watch();
-    }, window.__ytPoll || 4000);
+    }, wait);
   }
 
   /** Runs one change, then draws exactly what the server answered. */
@@ -525,6 +544,7 @@ export function createYtPanel({ get, send, onLocked }) {
     const t = (attr) => e.target.closest(`[${attr}]`);
     let b;
     if ((b = t("data-ytsection"))) return go(b.dataset.ytsection);
+    if ((b = t("data-ythelper"))) { const on = b.dataset.ythelper === "1"; const r = await act("/helper", { on }, on ? "Live updates are on" : "Live updates are off", { btn: b }); if (r) draw(); return; }
     if (t("data-ytnew")) { creating = true; return draw(); }
     if ((b = t("data-ytopen"))) { keepTyping(); open = { id: b.dataset.ytopen }; asking = null; return draw(); }
     if (t("data-ytback")) return go(section === "history" ? "history" : "studio");

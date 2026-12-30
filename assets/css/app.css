@@ -3241,3 +3241,5 @@ div.yt__tile { cursor: default; } div.yt__tile:hover { border-color: var(--line)
   .adslot--bar button { min-height: 32px; border: 0; text-decoration: underline; }
   .has-adbar .assistant, .has-adbar .toast, .has-adbar .dashbtn { translate: 0 -104px; }
 }
+.yt__updates { margin-bottom: 14px; }
+button.yt__live { width: 100%; margin-bottom: 14px; text-align: left; font: inherit; color: inherit; cursor: pointer; }

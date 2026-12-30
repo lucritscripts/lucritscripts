@@ -31,24 +31,9 @@ const mp3 = crypto.randomBytes(900001);
 const realFetch = globalThis.fetch;
 const S = { claude: [], openai: [], eleven: [], yt: [], fail: {}, privacy: "", feed: "", got: Buffer.alloc(0), dropAt: 0, oembed: 200 };
 const J = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json", ...h } });
-const ANSWERS = {
-  summary: { game: "Chop a Tree and Grow an Egg", script_name: "DJ HUB", keyless: "yes", summary: "0:05 chopping. 0:20 menu open.",
-    features: [{ name: "Auto Chop Trees", evidence: "Farm tab in screenshot", source: "menu", shown_at: "0:05" }, { name: "Auto Hatch Eggs", evidence: "Farm tab", source: "menu", shown_at: "" }, { name: "Fly", evidence: "", source: "menu", shown_at: "" }],
-    moments: [{ clip: "a.mp4", time: "0:05", what: "big hit" }], unsure: ["Home tab isn't shown"] },
-  prompt: { prompt: "A thumbnail with the DJ HUB menu" },
-  intro: { intro: "auto farming and egg automation", how: "It chops the best trees for you and brings the fruit home while you do something else in the game. Your eggs get fed and hatched without a single click, so your pen keeps growing the whole time." },
-  script: { script: Array.from({ length: 60 }, () => "Yo what's good everyone, welcome back.").join(" "), voice: "Casual" },
-  title: { title: "🔥 [NO KEY] [NEW] CHOP A TREE AND GROW AN EGG SCRIPT | AUTO CHOP + AUTO HATCH + MORE!", packed: "Auto Chop and Auto Hatch", tags: ["dj hub", "#auto <chop>", "roblox scripts"], hashtags: ["#Roblox", "DJHub", "#LucritScripts"] },
-};
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url), body = typeof init.body === "string" ? init.body : null;
-  if (u.startsWith("https://api.anthropic.com/v1/messages")) {
-    if (S.fail.claude) return J({ error: { message: S.fail.claude } }, 529);
-    const q = JSON.parse(body); S.claude.push(q);
-    const key = Object.keys(q.output_config.format.schema.properties).find((k) => ANSWERS[k]) || "summary";
-    return J({ stop_reason: S.stop || "end_turn", content: [{ type: "text", text: JSON.stringify(ANSWERS[q.output_config.format.schema.properties.summary ? "summary" : key]) }] });
-  }
-  if (u.startsWith("https://api.openai.com/v1/images")) { if (S.fail.openai) return J({ error: { message: "slow down" } }, 429); S.openai.push({ u, ...JSON.parse(body) }); return J({ data: [{ b64_json: jpg.toString("base64") }] }); }
+  if (/anthropic|openai/.test(u)) { S.claude.push(u); return J({}, 500); }
   if (u.startsWith("https://api.elevenlabs.io/v1/text-to-speech")) { S.eleven.push({ u, key: init.headers["xi-api-key"], ...JSON.parse(body) }); return new Response(mp3, { headers: { "Content-Type": "audio/mpeg" } }); }
   if (u.startsWith("https://api.elevenlabs.io/v2/voices")) return J({ voices: [{ voice_id: "vJarn", name: "Jarnathan", secret: "x" }] });
   if (u.startsWith("https://api.elevenlabs.io/")) return J({}, S.fail.eleven ? 401 : 200);
@@ -83,7 +68,7 @@ console.log("\nLocked down");
 const fake = "yt_000000000000", ff = "yf_0000000000000000";
 for (const [m, p] of [["GET", "/projects"], ["POST", "/projects"], ["GET", `/projects/${fake}`], ["POST", `/projects/${fake}`], ["DELETE", `/projects/${fake}`], ["POST", `/projects/${fake}/run`],
   ["POST", `/projects/${fake}/review`], ["POST", `/projects/${fake}/files`], ["POST", `/projects/${fake}/link`], ["POST", `/projects/${fake}/editor`], ["POST", `/files/${ff}/chunk`], ["GET", `/files/${ff}`], ["DELETE", `/files/${ff}`],
-  ["GET", "/profile"], ["POST", "/profile"], ["GET", "/integrations"], ["POST", "/integrations"], ["GET", "/settings"], ["POST", "/settings"], ["GET", "/voices"], ["GET", "/queue"], ["POST", "/youtube/connect"], ["GET", "/youtube/callback"], ["GET", "/log"]])
+  ["GET", "/profile"], ["POST", "/profile"], ["GET", "/integrations"], ["POST", "/integrations"], ["GET", "/settings"], ["POST", "/settings"], ["GET", "/voices"], ["POST", "/helper"], ["GET", "/queue"], ["POST", "/youtube/connect"], ["GET", "/youtube/callback"], ["GET", "/log"]])
   check(`${m} ${p.replace(/y[tf]_0+/, ":id")} needs the passcode`, (await call(m, Y + p, m === "POST" ? {} : undefined, "")).status === 423);
 check("a part without its upload token is refused", (await raw("PUT", `${Y}/files/${ff}/part?n=0`, Buffer.from("x"), "")).status === 404);
 check("the background tick needs its token", (await call("POST", "/api/studio/tick", {}, "")).status === 401);
@@ -119,43 +104,49 @@ check("…but one in his folder counts", (await call("POST", P + "/files", { kin
 check("needs a game name or a menu screenshot", (await run("start")).status === 400);
 await small("gui", jpg, "image/jpeg", "farm tab.jpg");
 check("started", (await run("start")).ok && p.running && st("uploads").state === "completed");
-await tick();
-check("no frames: it waits and says what for", st("analyze").state === "waiting" && /frames/i.test(st("analyze").note), st("analyze").note);
-await small("frames", jpg, "image/jpeg", "a.mp4 0:00 to 0:36"); await small("still", jpg, "image/jpeg", "a.mp4 @ 5.0s"); await small("still", jpg, "image/jpeg", "a.mp4 @ 90.0s");
-await tick();
-check("no Claude key: waits, isn't a failure, no pretending", st("analyze").state === "waiting" && /Claude API key/.test(st("analyze").note) && !S.claude.length, st("analyze").note);
 
-console.log("\nAnalysis");
-env.ANTHROPIC_API_KEY = "sk-ant-very-secret";
-S.fail.claude = "Overloaded"; await tick();
-check("a service error is a failed stage with the reason", st("analyze").state === "failed" && /529: Overloaded/.test(st("analyze").error) && p.log[0].failed === 1);
-await tick(); check("a failed stage isn't hammered", !S.claude.length && st("analyze").tries === 1);
-S.fail.claude = ""; await run("retry"); await tick();
-check("retry goes on from there", st("analyze").state === "completed" && p.game === "Chop a Tree and Grow an Egg" && p.scriptName === "DJ HUB", st("analyze").error);
-check("a feature without evidence isn't advertised", p.features === "Auto Chop Trees\nAuto Hatch Eggs");
-check("what couldn't be confirmed is written down", /Home tab isn't shown/.test(p.analysis));
-check("timed", st("analyze").start > 0 && st("analyze").end >= st("analyze").start);
-check("Claude got the frames, the menu and the script", S.claude[0].messages[0].content.filter((c) => c.type === "image").length === 2 && JSON.stringify(S.claude[0]).includes("dj.lua"));
+console.log("\nLive updates from Claude, without any Claude key");
+await small("frames", jpg, "image/jpeg", "a.mp4 0:00 to 0:36"); await tick();
+check("the stage says Claude does it in chat; no API is called", st("analyze").state === "waiting" && /in chat/.test(st("analyze").note) && !S.claude.length, st("analyze").note);
+check("a made-up pass is refused", (await call("POST", P + "/editor", { action: "start" }, "__Host-lucrit-studio=" + "a".repeat(64))).status === 423);
+const on = await raw("POST", Y + "/helper", { on: true }), pass = on.headers.get("Set-Cookie").split(";")[0];
+check("the owner turns the pass on, for 12 hours, out of the page's reach", /HttpOnly/.test(on.headers.get("Set-Cookie")) && /Max-Age=43200/.test(on.headers.get("Set-Cookie")) && !env.DB._raw.prepare("SELECT value FROM yt_settings WHERE key='helper'").get().value.includes(pass.split("=")[1]));
+const hi = (path, body, m = "POST") => call(m, path, body, pass);
+const say = async (action, x = {}) => { const r = await hi(P + "/editor", { action, ...x }); if (r.ok) p = r.data; return r; };
+const fill = async (f) => { const r = await hi(P, { rev: p.rev, ...f }); if (r.ok) p = r.data; return r; };
+await say("start", { stage: "analyze", step: "Watching clip 1 of 2" });
+check("what Claude is doing shows, with when it last said so", st("analyze").state === "progress" && st("analyze").step === "Watching clip 1 of 2" && st("analyze").at > 0);
+await say("progress", { step: "Reading the menu", progress: 60 }); await tick();
+check("the runner doesn't wipe it", st("analyze").state === "progress" && st("analyze").progress === 60 && st("analyze").step === "Reading the menu");
+check("a message for another stage is refused", (await say("progress", { stage: "edit", step: "x" })).status === 409);
+await say("fail", { note: "The clip won't open" }); check("a problem shows as failed", st("analyze").state === "failed" && st("analyze").error === "The clip won't open");
+await run("retry");
+await fill({ game: "Chop a Tree and Grow an Egg", script_name: "DJ HUB", features: "Auto Chop Trees\nAuto Hatch Eggs", analysis: "0:05 chopping." });
+check("saving the result checks the stage off, and logs it", st("analyze").state === "completed" && st("analyze").end > 0 && p.log.some((l) => l.action === "Analysis finished"));
 check("later stages wait their turn", p.stages.slice(3).every((s) => s.state === "waiting"));
+check("the pass can't approve, publish, delete, or touch settings or the script", (await hi(P + "/review", { item: "thumbnail", decision: "approve", rev: p.rev })).status === 423 && (await hi(P + "/run", { action: "start" })).status === 423
+  && (await hi(P, undefined, "DELETE")).status === 423 && (await hi(P + "/link", { url: "x" })).status === 423 && (await hi(Y + "/settings", {})).status === 423 && (await hi(Y + "/settings", undefined, "GET")).status === 423 && (await hi(Y + "/helper", { on: true })).status === 423
+  && (await hi(Y + "/projects", { script_code: LUA })).status === 423 && (await fill({ script_code: LUA + " " })).status === 423 && (await hi("/api/admin/overview", undefined, "GET")).status === 423 && (await hi("/api/admin/scripts", undefined, "GET")).status === 423);
+check("it can read the list and the project", (await hi(Y + "/projects", undefined, "GET")).data.helper > 0 && (await hi(P, undefined, "GET")).ok);
 
 console.log("\nThumbnail");
-await tick();
-check("the prompt is written, the picture waits for its key", p.thumbPrompt.startsWith("A thumbnail") && /OpenAI key/.test(st("thumbnail").note));
-env.OPENAI_API_KEY = "sk-openai-secret"; await tick();
-check("drawn from the real menu and gameplay, 16:9", S.openai[0].u.endsWith("/edits") && S.openai[0].images.length === 5 && S.openai[0].size === "1280x720" && S.openai[0].images[0].image_url.startsWith("data:image/jpeg;base64,"));
-check("needs review", st("thumbnail").state === "review" && p.has.thumbnail);
-await tick(); await tick();
-check("nothing goes on without approval", !p.listingId && st("thumbnail").state === "review" && S.openai.length === 1);
+await say("start", { step: "Sending it to ChatGPT" }); await fill({ thumb_prompt: "A thumbnail" });
+check("still in progress until there is a picture", st("thumbnail").state === "progress");
+await small("thumbnail", jpg, "image/jpeg", "t.jpg");
+check("a picture needs the owner", st("thumbnail").state === "review" && (await say("progress", { step: "x" })).status === 400);
+await tick(); check("nothing goes on without approval", !p.listingId);
 check("asking for changes needs a note", (await review("thumbnail", "changes")).status === 400);
-await review("thumbnail", "changes", { note: "Bigger menu" }); await tick();
-check("changes go to a new prompt and a new picture", JSON.stringify(S.claude.at(-1)).includes("Bigger menu") && S.openai.length === 2 && st("thumbnail").state === "review", st("thumbnail").error);
+await review("thumbnail", "changes", { note: "Bigger menu" });
+check("changes go back to Claude with the note", st("thumbnail").state === "waiting" && /Bigger menu/.test(st("thumbnail").note), st("thumbnail").note);
+await small("thumbnail", jpg, "image/jpeg", "t2.jpg");
 check("approving an old copy is refused", (await call("POST", P + "/review", { item: "thumbnail", decision: "approve", rev: p.rev - 1 })).status === 409);
 await review("thumbnail", "approve");
-check("approved", st("thumbnail").state === "completed");
+check("approved, timed and logged", st("thumbnail").state === "completed" && st("thumbnail").end > 0);
 
 console.log("\nWebsite");
-await tick();
-check("his website layout, 100+ words", /^DJ HUB – Chop a Tree and Grow an Egg Script\n\nIntroducing DJ HUB, a powerful NEW keyless/.test(p.webDescr) && p.webDescr.includes("✅ Auto Hatch Eggs\n✅ And much more!") && p.webDescr.split(/\s+/).length >= 100, p.webDescr);
+const WEB = "DJ HUB – Chop a Tree and Grow an Egg Script " + "word ".repeat(110).trim();
+await fill({ web_descr: "too short" }); check("under 100 words isn't done", st("web_descr").state !== "completed");
+await fill({ web_descr: WEB }); check("a full description is", st("web_descr").state === "completed");
 await tick();
 check("not signed in to the site: the listing waits", /Sign in to your Lucrit account/.test(st("listing").note) && !env.DB._raw.prepare("SELECT COUNT(*) n FROM scripts").get().n);
 cookie = staff + "; " + session; await run("start"); cookie = staff;
@@ -170,17 +161,15 @@ if (!p.listingUrl) await tick();
 check("the public URL is checked and saved", p.listingUrl === `https://lucritscripts.site/creations/Lucrit/${L[0].id.slice(2)}` && st("listing_url").state === "completed");
 
 console.log("\nNarration and voiceover");
-S.stop = "max_tokens"; await tick();
-check("a cut-off answer isn't used", st("narration").state === "failed" && !p.scriptText); S.stop = "";
-await run("retry"); await tick();
-check("written", st("narration").state === "completed" && p.scriptText.length > 1000);
-await tick(); check("no ElevenLabs key: waits", /ElevenLabs key/.test(st("voiceover").note));
+await say("start", { step: "Writing it" }); await fill({ script_text: Array.from({ length: 60 }, () => "Yo what's good everyone, welcome back.").join(" ") });
+check("written", st("narration").state === "completed");
+await tick(); check("no ElevenLabs key: waits", /in your ElevenLabs/.test(st("voiceover").note));
 env.ELEVENLABS_API_KEY = "el-very-secret"; await tick();
-check("no voice picked: waits", /Pick your voice/.test(st("voiceover").note));
+check("his voice is the default", p && S.eleven.length === 1 && S.eleven[0].u.includes("/c6SfcYrb2t09NHXiT80T?"));
 check("voices list, names only", JSON.stringify((await call("GET", Y + "/voices")).data) === '[{"id":"vJarn","name":"Jarnathan"}]');
 check("settings are checked", (await call("POST", Y + "/settings", { stability: 4 })).status === 400 && (await call("POST", Y + "/settings", { supportLink: "javascript:1" })).status === 400);
-await call("POST", Y + "/settings", { voiceId: "vJarn", voiceName: "Jarnathan" }); await tick();
-check("read with his settings", S.eleven[0]?.u.includes("/vJarn?") && S.eleven[0].text === p.scriptText && S.eleven[0].voice_settings.similarity_boost === 0.75);
+await call("POST", Y + "/settings", { voiceId: "vJarn", voiceName: "Jarnathan" });
+check("read with his settings", S.eleven[0].text === p.scriptText && S.eleven[0].voice_settings.similarity_boost === 0.75);
 const vo = p.files.find((f) => f.kind === "voiceover");
 const back = []; let at = 0; while (vo && at < mp3.length) { const b = Buffer.from(await (await raw("GET", `${Y}/files/${vo.id}`, undefined, cookie, { Range: `bytes=${at}-` })).arrayBuffer()); back.push(b); at += b.length; }
 check("saved byte for byte", Buffer.concat(back).equals(mp3));
@@ -190,7 +179,7 @@ await tick(); check("…and it's made from the new words", S.eleven.length === 2
 
 console.log("\nEditing");
 await tick();
-check("waits in the editing queue, honestly", st("edit").state === "waiting" && /queue/i.test(st("edit").note));
+check("waits in the editing queue, honestly", st("edit").state === "waiting" && /queue/i.test(st("edit").note), st("edit").note);
 env.STUDIO_EDITOR_TOKEN = "editor-token-that-is-long-enough";
 const ed = { Authorization: "Bearer " + env.STUDIO_EDITOR_TOKEN };
 check("the editor sees the job", (await call("GET", Y + "/queue", undefined, "", ed)).data?.[0]?.id === p.id);
@@ -221,10 +210,9 @@ const mid = await raw("GET", `${Y}/files/${s1.fileId}`, undefined, cookie, { Ran
 check("it plays, with seeking", mid.status === 206 && Buffer.from(await mid.arrayBuffer()).equals(film.subarray(20000000, 20000100)));
 
 console.log("\nYouTube text and approval");
-await tick();
-check("title, tags and hashtags", p.ytTitle.length <= 100 && p.ytTags === "dj hub, auto chop, roblox scripts" && p.ytHashtags === "#Roblox #DJHub #LucritScripts", p.ytTags + p.ytHashtags);
-check("the real listing and executor links are in it", p.ytDescr.startsWith(`🔗 GET SCRIPT: ${p.listingUrl}\n`) && p.ytDescr.includes("/executors/527f\n") && p.ytDescr.includes("EXECUTOR USED: Velocity Executor") && !/free robux/i.test(p.ytDescr));
-check("his Discord is in it", p.ytDescr.includes("\n\n💬 JOIN THE DISCORD: https://discord.gg/"));
+check("the finished video is logged", p.log.some((l) => l.action === "Video edited"));
+await fill({ yt_title: "🔥 CHOP A TREE SCRIPT", yt_tags: "dj hub", yt_hashtags: "#Roblox", yt_descr: "🔗 GET SCRIPT: {{LISTING_URL}}\n💬 JOIN THE DISCORD: https://discord.gg/u5mCFs3T4W" });
+check("the real listing link is put in", st("metadata").state === "completed" && p.ytDescr.startsWith(`🔗 GET SCRIPT: ${p.listingUrl}\n`), p.ytDescr);
 const full = p.ytDescr; await save({ yt_descr: "No link here" });
 check("a description without the listing isn't done", st("metadata").state !== "completed");
 await save({ yt_descr: "Script: {{LISTING_URL}}" }); check("the placeholder fills itself in", p.ytDescr === "Script: " + p.listingUrl); await save({ yt_descr: full });
@@ -252,7 +240,7 @@ check("no editing in the middle of an upload", (await save({ yt_title: "x" })).s
 await run("retry"); await tick();
 check("retry goes on, not from zero", S.yt.filter((x) => x[0] === "open").length === 1 && S.got.equals(film), st("upload").error);
 const o = S.yt.find((x) => x[0] === "open")[1];
-check("sent with his title, visibility, AI label, not for kids", o.snippet.title === p.ytTitle && o.status.privacyStatus === "public" && o.status.containsSyntheticMedia === true && o.status.selfDeclaredMadeForKids === false && o.snippet.tags.length === 3);
+check("sent with his title, visibility, AI label, not for kids", o.snippet.title === p.ytTitle && o.status.privacyStatus === "public" && o.status.containsSyntheticMedia === true && o.status.selfDeclaredMadeForKids === false && o.snippet.tags.length === 1);
 check("with the approved thumbnail", S.yt.some((x) => x[0] === "thumb" && x[1].includes("NEWvideo123") && x[2] === "image/jpeg"));
 check("URL saved", p.youtubeUrl === "https://youtu.be/NEWvideo123" && p.youtubeId === "NEWvideo123");
 S.privacy = "private"; await tick();
@@ -279,16 +267,14 @@ p = q; const P0 = P; void P0;
 const sm = await call("POST", `${Y}/projects/${q.id}/files`, { kind: "frames", name: "f", mime: "image/jpeg", size: jpg.length }); await call("POST", `${Y}/files/${sm.data.fileId}/chunk?n=0`, jpg.toString("base64"));
 await call("POST", `${Y}/projects/${q.id}/run`, { action: "start" });
 const t1 = await call("POST", "/api/studio/tick", {}, "", { Authorization: "Bearer " + env.STUDIO_CRON_TOKEN });
-const q2 = (await call("GET", `${Y}/projects/${q.id}`)).data;
-check("the background runner moves it on", t1.data.did === 1 && q2.stages[1].state === "completed");
-check("what he typed wins over what Claude read", q2.game === "G" && q2.scriptName === "Hub" && q2.keyless === "no");
+check("the background runner answers, and leaves Claude's stages alone", t1.ok && t1.data.did === 0);
 await call("POST", `${Y}/projects/${q.id}/run`, { action: "pause" });
 check("paused means paused", (await call("POST", "/api/studio/tick", {}, "", { Authorization: "Bearer " + env.STUDIO_CRON_TOKEN })).data.did === 0);
 await call("DELETE", `${Y}/projects/${q.id}`);
 
 console.log("\nConnections");
 let ig = (await call("GET", Y + "/integrations")).data;
-check("a key alone isn't 'connected'", ig.find((s) => s.id === "claude").state === "unchecked");
+check("no Claude or OpenAI key is asked for", !ig.some((s) => ["claude", "openai"].includes(s.id)) && ig.find((s) => s.id === "media").state === "unchecked");
 await call("POST", Y + "/integrations", { id: "media" }); await call("POST", Y + "/integrations", { id: "youtube" }); S.fail.eleven = 1; await call("POST", Y + "/integrations", { id: "elevenlabs" });
 ig = (await call("GET", Y + "/integrations")).data; const ist = (id) => ig.find((s) => s.id === id).state;
 check("storage and YouTube proved, a refused key isn't working", ist("media") === "connected" && ist("youtube") === "connected" && ist("elevenlabs") === "error");
@@ -297,7 +283,7 @@ let prof = (await call("GET", Y + "/profile")).data;
 check("the editing profile is still there, with versions", /AURA FARMING/.test(prof.data.music) && (await call("POST", Y + "/profile", { base: 1, data: { zooms: "Zoom less" } })).data.version === 2);
 
 console.log("\nIn the browser");
-delete env.STUDIO_CRON_TOKEN; env.STUDIO_MEDIA = R2; env.ANTHROPIC_API_KEY = "";
+delete env.STUDIO_CRON_TOKEN; env.STUDIO_MEDIA = R2;
 execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=10:d=40", "-c:v", "libvpx", "-b:v", "300k", "/tmp/game.webm"]);
 const server = await serve(worker, env, PORT), browser = await chromium.launch({ executablePath: CHROME });
 const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage(), errors = [];
@@ -307,8 +293,8 @@ page.on("dialog", (d) => d.accept());
 await page.addInitScript(() => { localStorage.setItem("lucrit:human", JSON.stringify({ at: Date.now(), v: 1 })); window.__lucritNoAdTag = true; window.__ytPoll = 400; });
 await page.goto(AT + "/admin");
 const A = page.locator("#admin");
-const pass = async () => { await A.locator("[name=passcode]").fill("open-sesame"); await A.locator("[data-passform] button").click(); };
-await pass(); await A.locator('[data-admintab="yt"]').click(); await A.locator(".yt__hero").waitFor();
+const pass2 = async () => { await A.locator("[name=passcode]").fill("open-sesame"); await A.locator("[data-passform] button").click(); };
+await pass2(); await A.locator('[data-admintab="yt"]').click(); await A.locator(".yt__hero").waitFor();
 check("the Studio opens first", (await A.locator(".yt__hero h3").textContent()) === "AI Production Studio");
 await page.screenshot({ path: "/tmp/st-home.png" });
 for (const s of ["history", "profile", "settings", "integrations", "log", "studio"]) {
@@ -338,21 +324,39 @@ await A.locator('[data-ytrun="start"]').click();
 await page.locator("text=Save your changes first").first().waitFor();
 await A.locator('[data-part="inputs"] button[type=submit]').click(); await A.locator('[data-part="inputs"] [data-ytunsaved]').waitFor({ state: "hidden" });
 await A.locator('[data-ytrun="start"]').click(); await A.locator('[data-ytrun="pause"]').waitFor();
-await A.locator(".yt__pipe li", { hasText: "Claude API key" }).waitFor();
-check("it says what's missing instead of pretending", (await A.locator(".yt__now").innerText()).includes("Claude API key"));
+await A.locator(".yt__pipe li", { hasText: "Claude does this in chat" }).first().waitFor();
+check("no page text asks for a Claude key", !/API key/.test(await A.innerText()));
 await A.locator("[name=notes]").fill("Still typing");
-env.ANTHROPIC_API_KEY = "k2";
-await A.locator("[data-ytapprove]").waitFor({ timeout: 20000 });
-check("it goes on by itself while the page is open", await A.locator('.yt__pipe li[data-state="review"]').count() === 1);
+await A.locator("[data-ytback]").click(); await A.locator("[data-ythelper]").click(); await A.locator(".yt__updates", { hasText: "On until" }).waitFor();
+check("live updates turn on with one press", true);
+const chat = (path, body) => page.evaluate(async ([u, b]) => { const r = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }); return r.json(); }, [path, body]);
+const pid = env.DB._raw.prepare("SELECT id FROM yt_projects ORDER BY created_at DESC, rowid DESC LIMIT 1").get().id, W = `${Y}/projects/${pid}`;
+await chat(W + "/editor", { action: "start", step: "Watching the gameplay" });
+await A.locator(".yt__live", { hasText: "Watching the gameplay" }).waitFor();
+check("the front page shows what Claude is doing, by itself", (await A.locator(".yt__live").innerText()).includes("Analyzing Gameplay and Script"));
+await page.screenshot({ path: "/tmp/st-live.png" });
+await A.locator(".yt__live").click(); await A.locator(".yt__pipe li[data-state=progress]", { hasText: "Watching the gameplay" }).waitFor();
+await chat(W + "/editor", { action: "progress", step: "Reading the menu", progress: 70 });
+await A.locator(".yt__now", { hasText: "Reading the menu" }).waitFor();
+check("each step shows up without a refresh", true);
+env.DB._raw.exec("DELETE FROM admin_gate");
+let cur = (await chat(W + "/editor", { action: "note", note: "Found 12 features" })).data;
+cur = (await chat(W, { rev: cur.rev, features: "Auto Parry", keyless: "no", analysis: "Fights." })).data;
+await A.locator(".yt__pipe li[data-state=completed]").nth(1).waitFor();
+check("updates and the tracker keep going after the passcode times out", cur.stages[1].state === "completed");
 check("…without losing what's being typed", await A.locator("[name=notes]").inputValue() === "Still typing");
-await A.locator(".yt__phead").scrollIntoViewIfNeeded(); await A.locator(".yt__phead").evaluate((n) => n.scrollIntoView()); await page.waitForTimeout(300); await page.screenshot({ path: "/tmp/st-work.png" });
+await A.locator('[data-ytupload="thumbnail"]').count();
+await page.reload(); await pass2(); await A.locator('[data-admintab="yt"]').click(); await A.locator(".yt__card, .yt__live").first().click(); await A.locator(".yt__pipe").waitFor();
+await A.locator('[data-ytupload="thumbnail"]').setInputFiles({ name: "t.jpg", mimeType: "image/jpeg", buffer: jpg });
+await A.locator("[data-ytapprove]").waitFor({ timeout: 20000 });
+await page.screenshot({ path: "/tmp/st-work.png" });
 await A.locator('[data-ytplace="thumbnail"]').click(); await page.waitForTimeout(400); await page.screenshot({ path: "/tmp/st-thumb.png" });
 await page.reload(); await A.locator('[data-admintab="yt"]').click(); await A.locator(".yt__card").first().click(); await A.locator(".yt__pipe").waitFor();
 check("a refresh loses nothing", await A.locator('.yt__pipe li[data-state="review"]').count() === 1 && await A.locator('.yt__pipe li[data-state="completed"]').count() === 2);
 await A.locator("[data-ytapprove]").click(); await page.waitForTimeout(500);
 check("approve needs saved text first, or goes through", await A.locator('.yt__pipe li[data-state="completed"]').count() >= 3);
-await A.locator("[name=yt_title]").fill("Kept through a timeout"); env.DB._raw.exec("DELETE FROM admin_gate");
-await A.locator("[name=passcode]").waitFor({ timeout: 15000 }); await pass(); await A.locator("[name=yt_title]").waitFor();
+await A.locator("[name=yt_title]").fill("Kept through a timeout"); env.DB._raw.exec("DELETE FROM admin_gate; DELETE FROM yt_settings WHERE key = 'helper'");
+await A.locator("[name=passcode]").waitFor({ timeout: 15000 }); await pass2(); await A.locator("[name=yt_title]").waitFor();
 check("a passcode timeout doesn't lose the text", await A.locator("[name=yt_title]").inputValue() === "Kept through a timeout");
 await A.locator('[data-part="details"] button[type=submit]').click(); await page.waitForTimeout(400);
 for (const [w, h] of [[390, 844], [768, 1024]]) {
