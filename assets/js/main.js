@@ -27,6 +27,7 @@ import { createPublishForm } from "./publish.js";
 import { createUnlockFlowPage } from "./unlockflow.js";
 import { scheduleAds, adsLoaded, adsAllowed } from "./ads.js";
 import { mountBanner } from "./banners.js";
+import { trackVisit } from "./track.js";
 import { sponsorTap, sponsorPop } from "./adgate.js";
 import { paintDiscord, readDiscordReturn, watchDiscord } from "./discord.js";
 import {
@@ -737,6 +738,7 @@ requestAnimationFrame(frame);
 document.documentElement.classList.add("is-ready");
 
 // Pop-under ads (see ads.js for where they're kept out).
+trackVisit();
 scheduleAds();
 
 // Adsterra banners: bottom bar, script list, game page, script page (see banners.js).
@@ -748,7 +750,7 @@ for (const [box, spot] of [[".library", ".library__results"], ["#game-page .shee
 // Seven more (29 Dec, "add more banners"): the end of five home sections, and
 // the foot of game and script pages.
 // Google and YouTube both want these findable from the home page.
-[...document.querySelectorAll("#content .chapter__stage")].at(-1)?.insertAdjacentHTML("beforeend", `<p class="site-legal"><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a></p>`);
+[...document.querySelectorAll("#content .chapter__stage")].at(-1)?.insertAdjacentHTML("beforeend", `<p class="site-legal"><a href="/pass">No ads, no steps: Lucrit Pass</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a></p>`);
 const stages = [...document.querySelectorAll("#content .chapter__stage")].slice(1, -2); // not the hero, the publish form or the ending
 for (const stage of stages) if (!stage.querySelector(".library")) mountBanner(stage);
 for (const id of ["game-page", "script"]) mountBanner(document.querySelector(`#${id} .sheet__panel`));

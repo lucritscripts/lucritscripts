@@ -20,6 +20,8 @@
 // /getkey is a separate page and never loads this file.
 // How often each format shows is set on the zone in Monetag.
 
+import { hasPass } from "./track.js";
+
 const ZONE = "297797";
 const TAG = "https://quge5.com/88/tag.min.js";
 const SKIP = [/^\/admin(\/|$)/, /^\/dashboard(\/|$)/, /^\/unlock\//];
@@ -27,6 +29,8 @@ const SKIP = [/^\/admin(\/|$)/, /^\/dashboard(\/|$)/, /^\/unlock\//];
 export function adsAllowed(path = location.pathname) {
   if (SKIP.some((re) => re.test(path))) return false;
   if (navigator.webdriver) return false;
+  // Lucrit Pass (Dec 2026): paid to see no ads.
+  if (hasPass()) return false;
   return true;
 }
 

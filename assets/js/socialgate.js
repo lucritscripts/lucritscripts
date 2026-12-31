@@ -31,6 +31,7 @@
 // else from the app. The player talks to this page through YouTube's embed
 // postMessage protocol, so no YouTube script runs in the page itself — only the
 // iframe (frame-src lists www.youtube.com).
+import { hasPass, track } from "./track.js";
 
 // Time away on a new-tab task before it counts (tests shorten it).
 const WAIT_MS = (typeof window !== "undefined" && Number(window.__lucritSocialWait)) || 15000;
@@ -146,11 +147,14 @@ const el = (tag, css, text) => { const n = document.createElement(tag); if (css)
  *   socialGate({ sponsor: "LootLabs", onContinue: () => go() })
  */
 export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {}) {
+  // Lucrit Pass (Dec 2026): paid to skip every step.
+  if (hasPass()) { onContinue?.(); return; }
   if (typeof navigator !== "undefined" && navigator.webdriver) {
     try { if (localStorage.getItem("lucrit:socialtest") !== "1") { onContinue?.(); return; } } catch { onContinue?.(); return; }
   }
   if (cfg && !tasksFrom(cfg).length) { onContinue?.(); return; }
 
+  track("steps_open");
   const scrim = el("div", S.scrim);
   scrim.setAttribute("role", "dialog");
   scrim.setAttribute("aria-modal", "true");
@@ -260,7 +264,9 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
     const x = el("button", S.close, "Cancel");
     x.type = "button";
     x.dataset.socialcancel = "";
-    goWrap.append(go, x);
+    const pass = el("a", "display:block;margin-top:12px;text-align:center;color:#ffd84d;font-size:14px;font-weight:600;text-decoration:none", "Skip every step and every ad: Lucrit Pass, $2.99/month →");
+    pass.href = "/pass"; pass.target = "_blank"; pass.rel = "noopener";
+    goWrap.append(go, x, pass);
   }
 
   function buildWatch(t) {
@@ -376,6 +382,7 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
     }
     if (e.target.closest("[data-socialgo]")) {
       if (!allDone()) return;
+      if (tasks.length) track("steps_done");
       cleanup();
       onContinue?.();          // still inside this click
       return;

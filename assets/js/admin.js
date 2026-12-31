@@ -76,6 +76,7 @@ export function createAdminPage({ onChanged } = {}) {
   const sheet = createOverlay({ id: "admin", label: "Site administration", wide: true });
 
   let tab = "users";
+  let moneyDays = 7;
   let query = "";
   let searchTimer = 0;
 
@@ -158,6 +159,80 @@ export function createAdminPage({ onChanged } = {}) {
       </form>`;
   }
 
+  /**
+   * Money (31 Dec 2026): where visitors come from and how far they get, so the
+   * owner can see which videos, scripts and sponsor pay. Counted by the site
+   * itself, per day (Central time): visits, the steps screen, each sponsor's
+   * starts and finished unlocks, keys, and Lucrit Pass.
+   */
+  function moneyPanel(d) {
+    const t = d.totals || {};
+    const n = (r, k) => Number(r?.[k] || 0);
+    const unlocks = (r) => n(r, "unlock_lootlabs") + n(r, "unlock_linkvertise");
+    const keys = (r) => n(r, "key_lootlabs") + n(r, "key_linkvertise") + n(r, "key_pass");
+    const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : "—");
+    const range = [1, 7, 30].map((x) => `<button class="tab${moneyDays === x ? " is-on" : ""}" data-moneydays="${x}">${x === 1 ? "Today" : `${x} days`}</button>`).join("");
+    const sponsor = (p, name) => `<tr><td><b>${name}</b></td><td>${fmt(n(t, "start_" + p))}</td><td>${fmt(n(t, "unlock_" + p))}</td>
+      <td>${pct(n(t, "unlock_" + p), n(t, "start_" + p))}</td><td>${fmt(n(t, "keystart_" + p))}</td><td>${fmt(n(t, "key_" + p))}</td><td>${pct(n(t, "key_" + p), n(t, "keystart_" + p))}</td></tr>`;
+    const refs = [...(d.refs || [])].sort((a, b) => n(b, "visit") - n(a, "visit"));
+    const scripts = [...(d.scripts || [])].sort((a, b) => unlocks(b) - unlocks(a) || n(b, "visit") - n(a, "visit")).slice(0, 25);
+    const days = [...(d.daily || [])].reverse();
+    const p = d.pass || {};
+    const sourceName = { yt: "YouTube links (descriptions)", youtube: "YouTube (other)", discord: "Discord", tiktok: "TikTok", google: "Google search", bing: "Bing", direct: "Direct / unknown", other: "Other sites", kofi: "Ko-fi" };
+    return `
+      <nav class="tabs" style="margin-top:14px">${range}</nav>
+      <div class="stats" style="margin-top:12px">
+        ${tile("Visits", n(t, "visit"))}
+        ${tile("Saw the steps", n(t, "steps_open"), `${pct(n(t, "steps_done"), n(t, "steps_open"))} finished them`)}
+        ${tile("Sponsor starts", n(t, "start_lootlabs") + n(t, "start_linkvertise"))}
+        ${tile("Unlocks finished", unlocks(t), `${pct(unlocks(t), n(t, "start_lootlabs") + n(t, "start_linkvertise"))} of starts`)}
+        ${tile("Keys made", keys(t))}
+        ${tile("Lucrit Pass", p.active || 0, p.payments30 ? `$${Number(p.paid30 || 0).toFixed(2)} from ${fmt(p.payments30)} payments in 30 days` : "live passes")}
+      </div>
+
+      <h3 style="margin:18px 0 6px">Which sponsor finishes more</h3>
+      <p class="muted" style="margin:0 0 8px">Started = pressed the sponsor button. Finished = came back with the sponsor's confirmation. Put the one that finishes more first.</p>
+      <table class="rows"><thead><tr><th>Sponsor</th><th>Script starts</th><th>Script unlocks</th><th>Finish rate</th><th>Key starts</th><th>Keys</th><th>Finish rate</th></tr></thead>
+        <tbody>${sponsor("lootlabs", "LootLabs")}${sponsor("linkvertise", "Linkvertise")}</tbody></table>
+
+      <h3 style="margin:18px 0 6px">Where visitors come from</h3>
+      ${refs.length ? `<table class="rows"><thead><tr><th>Source</th><th>Visits</th><th>Saw steps</th><th>Finished steps</th><th>Unlocks</th><th>Keys</th><th>Unlocks per 100 visits</th></tr></thead><tbody>
+        ${refs.map((r) => `<tr><td><b>${esc(sourceName[r.ref] || r.ref)}</b></td><td>${fmt(n(r, "visit"))}</td><td>${fmt(n(r, "steps_open"))}</td><td>${fmt(n(r, "steps_done"))}</td>
+          <td>${fmt(unlocks(r))}</td><td>${fmt(keys(r))}</td><td>${n(r, "visit") ? (100 * (unlocks(r) + keys(r)) / n(r, "visit")).toFixed(1) : "—"}</td></tr>`).join("")}
+      </tbody></table>` : `<p class="muted">Nothing counted yet. Numbers start with the first visit after this update.</p>`}
+      <p class="muted" style="margin:6px 0 0">Links in YouTube descriptions carry <code>?ref=yt</code> and Discord posts <code>?ref=discord</code> by themselves. For a TikTok bio use <code>https://lucritscripts.site/?ref=tiktok</code>.</p>
+
+      <h3 style="margin:18px 0 6px">Scripts that earn</h3>
+      ${scripts.length ? `<table class="rows"><thead><tr><th>Script</th><th>Page visits</th><th>LootLabs</th><th>Linkvertise</th><th>Unlocks</th></tr></thead><tbody>
+        ${scripts.map((r) => `<tr><td>${esc(r.title || r.id)}</td><td>${fmt(n(r, "visit"))}</td><td>${fmt(n(r, "unlock_lootlabs"))}</td><td>${fmt(n(r, "unlock_linkvertise"))}</td><td><b>${fmt(unlocks(r))}</b></td></tr>`).join("")}
+      </tbody></table>` : `<p class="muted">No unlocks counted yet.</p>`}
+
+      <h3 style="margin:18px 0 6px">Day by day</h3>
+      ${days.length ? `<table class="rows"><thead><tr><th>Day</th><th>Visits</th><th>Steps finished</th><th>Unlocks</th><th>Keys</th><th>Pass payments</th></tr></thead><tbody>
+        ${days.map((r) => `<tr><td>${esc(r.day)}</td><td>${fmt(n(r, "visit"))}</td><td>${fmt(n(r, "steps_done"))}</td><td>${fmt(unlocks(r))}</td><td>${fmt(keys(r))}</td><td>${fmt(n(r, "pass_paid"))}</td></tr>`).join("")}
+      </tbody></table>` : `<p class="muted">No days yet.</p>`}
+
+      <h3 style="margin:22px 0 6px">Lucrit Pass ($2.99 a month, Ko-fi)</h3>
+      ${p.configured ? `<p class="muted" style="margin:0 0 8px">Ko-fi is connected. Webhook address: <code>https://lucritscripts.site/api/kofi</code></p>`
+        : `<p class="note note--warn">Not switched on yet: in Ko-fi, Settings → API → Webhooks, set the address to <code>https://lucritscripts.site/api/kofi</code>, then put its verification token in Cloudflare as <code>KOFI_TOKEN</code> (Pages → lucrit → Settings → Variables, encrypted) and redeploy.</p>`}
+      <form data-kofiform style="display:flex;gap:8px;flex-wrap:wrap;max-width:620px">
+        <input class="library__input" name="kofiUrl" placeholder="https://ko-fi.com/yourpage" value="${esc(p.kofiUrl || "")}" style="flex:1 1 280px">
+        <button class="btn btn--primary btn--sm" type="submit">Save Ko-fi link</button>
+      </form>
+      <p class="muted" style="margin:6px 0 12px">The /pass page sends buyers here. Blank = /pass says "coming soon".</p>
+      ${(p.unmatched || []).length ? `<p><b>Paid without a code</b> — press Make code and send it to them (Discord or email). They type it on /pass.</p>
+        <table class="rows"><tbody>${p.unmatched.map((u) => `<tr><td>${esc(u.email)}</td><td>$${Number(u.amount || 0).toFixed(2)}</td><td><button class="btn btn--ghost btn--xs" data-passcode="${esc(u.email)}">Make code</button></td></tr>`).join("")}</tbody></table>` : ""}
+      <form data-passgift style="display:flex;gap:8px;flex-wrap:wrap;max-width:620px;margin-top:10px">
+        <input class="library__input" name="email" type="email" placeholder="Buyer's Ko-fi email" required style="flex:1 1 220px">
+        <input class="library__input" name="days" type="number" min="0" max="366" value="0" style="width:90px" title="Free days to add (0 = only make a code for a paid pass)">
+        <button class="btn btn--ghost btn--sm" type="submit">Make code / give days</button>
+      </form>
+      <p class="muted" style="margin:6px 0 0">Days 0 = a new code for a pass they already paid for. Days above 0 = a free pass (giveaways).</p>
+      ${(p.recent || []).length ? `<table class="rows" style="margin-top:10px"><thead><tr><th>Pass</th><th>Runs until</th></tr></thead><tbody>
+        ${p.recent.map((r) => `<tr><td>${esc(r.name ? `${r.name} · ` : "")}${esc(r.email)}</td><td>${esc(new Date(r.until * 1000).toLocaleDateString())}${r.until * 1000 < Date.now() ? " (ended)" : ""}</td></tr>`).join("")}</tbody></table>` : ""}
+      <p data-passout class="muted"></p>`;
+  }
+
   function lockScreen(title, detail, actions = "") {
     sheet.body.innerHTML = `
       <header class="sheet__head">
@@ -210,6 +285,7 @@ export function createAdminPage({ onChanged } = {}) {
       : tab === "executors" ? await get("/api/admin/executors")
       : tab === "queue" ? await get("/api/admin/discord/queue")
       : tab === "social" ? await get("/api/admin/social")
+      : tab === "money" ? await get(`/api/admin/money?days=${moneyDays}`)
       : tab === "yt" ? { ok: true, data: [] }
       : await get("/api/admin/reports");
 
@@ -242,12 +318,12 @@ export function createAdminPage({ onChanged } = {}) {
 
       <nav class="tabs" role="tablist">
         ${[["users", "Accounts"], ["scripts", "Scripts"], ["executors", "Executors"],
-           ["queue", "Discord queue"], ["reports", "Reports"], ["keys", "Keys"], ["social", "Unlock tasks"], ["yt", "YT Automation"], ["activity", "Activity"]]
+           ["queue", "Discord queue"], ["reports", "Reports"], ["keys", "Keys"], ["money", "Money"], ["social", "Unlock tasks"], ["yt", "YT Automation"], ["activity", "Activity"]]
           .map(([id, label]) => `<button class="tab${tab === id ? " is-on" : ""}"
             data-admintab="${id}" role="tab">${label}</button>`).join("")}
       </nav>
 
-      ${tab === "reports" || tab === "executors" || tab === "queue" || tab === "activity" || tab === "keys" || tab === "social" || tab === "yt" ? "" : `
+      ${tab === "reports" || tab === "executors" || tab === "queue" || tab === "activity" || tab === "keys" || tab === "social" || tab === "money" || tab === "yt" ? "" : `
         <div class="library__search" style="margin:14px 0">
           <input class="library__input" type="search" data-adminq
                  placeholder="${tab === "users" ? "Search name or email" : "Search title, author or game"}"
@@ -264,6 +340,7 @@ export function createAdminPage({ onChanged } = {}) {
         : tab === "activity" ? activityPanel(rows.data)
         : tab === "keys" ? keysPanel(rows.data)
         : tab === "social" ? socialPanel(rows.data)
+        : tab === "money" ? moneyPanel(rows.data)
         : tab === "yt" ? `<div data-ytroot></div>`
         : !rows.data.length ? `<p class="muted">Nothing here${tab === "scripts" && filter !== "all" ? " for this filter" : ""}.</p>`
         : tab === "users" ? usersTable(rows.data)
@@ -825,6 +902,24 @@ export function createAdminPage({ onChanged } = {}) {
   });
 
   sheet.body.addEventListener("submit", async (e) => {
+    const kform = e.target.closest("[data-kofiform]");
+    if (kform) {
+      e.preventDefault();
+      const res = await send("/api/admin/pass", "POST", { kofiUrl: kform.kofiUrl.value });
+      if (res.status === 423) return passcodeScreen();
+      toast(res.ok ? "Ko-fi link saved ✓" : (res.error || "Couldn't save that."), res.ok ? "ok" : "warn");
+      return;
+    }
+    const gform = e.target.closest("[data-passgift]");
+    if (gform) {
+      e.preventDefault();
+      const res = await send("/api/admin/pass", "POST", { email: gform.email.value, days: Number(gform.days.value) || 0 });
+      if (res.status === 423) return passcodeScreen();
+      if (!res.ok) { toast(res.error || "Couldn't make that.", "warn"); return; }
+      const out = $("[data-passout]", sheet.body);
+      if (out) out.innerHTML = `Code for ${esc(res.data.email)}: <code style="user-select:all">${esc(res.data.code)}</code> — they type it on lucritscripts.site/pass.`;
+      return;
+    }
     const sform = e.target.closest("[data-socialform]");
     if (sform) {
       e.preventDefault();
@@ -994,6 +1089,16 @@ export function createAdminPage({ onChanged } = {}) {
       return;
     }
 
+    const daysBtn = e.target.closest("[data-moneydays]");
+    if (daysBtn) { moneyDays = Number(daysBtn.dataset.moneydays) || 7; panel(); return; }
+    const pcode = e.target.closest("[data-passcode]");
+    if (pcode) {
+      const res = await send("/api/admin/pass", "POST", { email: pcode.dataset.passcode, days: 0 });
+      if (res.status === 423) return passcodeScreen();
+      if (!res.ok) { toast(res.error || "Couldn't make that.", "warn"); return; }
+      pcode.outerHTML = `<code style="user-select:all">${esc(res.data.code)}</code>`;
+      return;
+    }
     const tabBtn = e.target.closest("[data-admintab]");
     if (tabBtn) { tab = tabBtn.dataset.admintab; query = ""; editing = null; selected.clear(); panel(); return; }
 

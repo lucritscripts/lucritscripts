@@ -24,6 +24,8 @@
  * Monetag Direct Links, one per gate so their earnings show separately in
  * Monetag (Direct Link page). An empty string switches that gate off.
  */
+import { hasPass } from "./track.js";
+
 export const SPONSOR_LINKS = {
   key: "https://uplcm.com/4/12060629",    // "Superior link" — /getkey, Get Your Key
   copy: "https://uplcm.com/4/12060633",   // "Industrious link" — a script's Copy / raw / link
@@ -38,6 +40,8 @@ const MAX = 7;
 
 function exempt(link) {
   if (!link) return true;
+  // Lucrit Pass (Dec 2026): no sponsor tabs at all.
+  if (hasPass()) return true;
   // Automated browsers never open ad tabs — except a test that asks for the
   // gate explicitly (harmless for a real visitor: it only means more presses).
   if (typeof navigator !== "undefined" && navigator.webdriver) {
