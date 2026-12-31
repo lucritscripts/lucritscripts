@@ -7763,7 +7763,7 @@ async function handleAdminMoney(request, env) {
 
 /* ═══════════════════════════════════════════════ the ad-free pass (Ko-fi) ══ */
 //
-// $2.99 a month on Ko-fi, chosen 31 Dec 2026. With a live pass: no ads, no
+// $1.99 a month on Ko-fi (was $2.99 on 31 Dec 2026; $1.99 from 1 Jan 2027). With a live pass: no ads, no
 // sponsor tabs, and no unlock steps — scripts, executors and Get Key open
 // straight away.
 //
@@ -7790,7 +7790,7 @@ const PASS_CODE_RE = /LUCRIT-PASS-([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})/i;
 
 async function passSettings(env) {
   const s = (await cacheGet(env, PASS_SETTINGS_KEY)) || {};
-  return { kofiUrl: /^https:\/\/ko-fi\.com\/[A-Za-z0-9_]{2,60}\/?(\?[\w=&-]*)?$/.test(s.kofiUrl || "") ? s.kofiUrl : "", price: "$2.99", per: "month", min: Number(s.min) > 0 ? Number(s.min) : 2.99 };
+  return { kofiUrl: /^https:\/\/ko-fi\.com\/[A-Za-z0-9_]{2,60}\/?(\?[\w=&-]*)?$/.test(s.kofiUrl || "") ? s.kofiUrl : "", price: "$1.99", per: "month", min: Number(s.min) > 0 ? Number(s.min) : 1.99 };
 }
 
 function passCode() {
@@ -7990,7 +7990,7 @@ async function handleAdminPass(request, env) {
 function handlePassPage() {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lucrit Pass · No ads, no steps · Lucrit Scripts</title>
-<meta name="description" content="Lucrit Pass: every script, executor and key without ads or sponsor steps, for $2.99 a month.">
+<meta name="description" content="Lucrit Pass: every script, executor and key without ads or sponsor steps, for $1.99 a month.">
 <link rel="canonical" href="https://lucritscripts.site/pass"><link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/assets/css/pass.css"></head><body><main class="pass" data-pass>
 <p><a href="/">← Lucrit Scripts</a></p>
