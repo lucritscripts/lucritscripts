@@ -1,7 +1,7 @@
 // Money tab and Lucrit Pass (31 Dec 2026).
 //
 // "we need to improve profit margins": the site counts where visitors come
-// from and how far they get through each sponsor, and sells a $2.99/month
+// from and how far they get through each sponsor, and sells a $1.99/month
 // Ko-fi pass that switches off ads and every unlock step.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -104,7 +104,7 @@ check("Ko-fi shows as connected", r.json.data.pass.configured === true && r.json
 
 console.log("\nLucrit Pass: setup");
 r = await call("GET", "/api/pass");
-check("off by default, no Ko-fi page yet", r.json?.data?.active === false && r.json.data.kofiUrl === "" && r.json.data.price === "$2.99");
+check("off by default, no Ko-fi page yet", r.json?.data?.active === false && r.json.data.kofiUrl === "" && r.json.data.price === "$1.99");
 r = await call("POST", "/api/admin/pass", { kofiUrl: "https://evil.example/pay" }, staff);
 check("only a ko-fi.com link is saved", r.status === 400);
 r = await call("POST", "/api/admin/pass", { kofiUrl: "https://ko-fi.com/lucritscripts" });
@@ -124,16 +124,16 @@ check("asking again gives the same code", r.json?.data?.code === code);
 r = await call("GET", "/api/pass", null, claimCookie);
 check("not on before paying", r.json?.data?.active === false && r.json.data.code === code);
 
-r = await kofi({ verification_token: "wrong", kofi_transaction_id: "t1", email: "kid@example.com", amount: "2.99", type: "Subscription", message: code });
+r = await kofi({ verification_token: "wrong", kofi_transaction_id: "t1", email: "kid@example.com", amount: "1.99", type: "Subscription", message: code });
 check("Ko-fi with the wrong token is refused", r.status === 401);
 r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t0", email: "kid@example.com", amount: "1.00", type: "Donation", message: code });
 check("a $1 tip is recorded but gives no pass", r.json?.pass === false);
 r = await call("GET", "/api/pass", null, claimCookie);
 check("…so still off", r.json?.data?.active === false);
-r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t1", email: "Kid@Example.com", amount: "2.99", type: "Subscription",
+r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t1", email: "Kid@Example.com", amount: "1.99", type: "Subscription",
   is_subscription_payment: true, is_first_subscription_payment: true, from_name: "Kid", message: `here ${code.toLowerCase()} thanks` });
 check("the membership payment turns a pass on", r.json?.pass === true, JSON.stringify(r.json));
-r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t1", email: "kid@example.com", amount: "2.99", type: "Subscription", message: code });
+r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t1", email: "kid@example.com", amount: "1.99", type: "Subscription", message: code });
 check("Ko-fi retrying the same payment changes nothing", r.json?.duplicate === true);
 const until1 = env.DB._raw.prepare(`SELECT until FROM passes WHERE email = 'kid@example.com'`).get().until;
 check("about a month (31 days + 3 spare)", Math.abs(until1 - (Date.now() / 1000 + 34 * 86400)) < 60, String(until1));
@@ -162,7 +162,7 @@ check("an unknown code is refused", r.status === 404);
 r = await call("POST", "/api/pass/redeem", { code: ` ${code.toLowerCase()} ` });
 const phone = r.set.find((c) => c.startsWith("lucrit_pass="))?.split(";")[0];
 check("the code turns it on in another browser", r.json?.data?.active === true && Boolean(phone));
-r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t2", email: "kid@example.com", amount: "2.99", type: "Subscription", is_subscription_payment: true });
+r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t2", email: "kid@example.com", amount: "1.99", type: "Subscription", is_subscription_payment: true });
 const until2 = env.DB._raw.prepare(`SELECT until FROM passes WHERE email = 'kid@example.com'`).get().until;
 check("next month's payment adds a month (no code needed)", r.json?.pass === true && Math.abs(until2 - until1 - 31 * 86400) < 60, `${until2 - until1}`);
 r = await call("POST", "/api/pass/off", {}, phone);
@@ -180,10 +180,10 @@ r = await call("POST", "/api/pass/redeem", { code });
 check("its code says it ran out", r.status === 410);
 
 console.log("\nPaid without a code; giveaways");
-await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t3", email: "nocode@example.com", amount: "2.99", type: "Subscription", from_name: "Nocode" });
+await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t3", email: "nocode@example.com", amount: "1.99", type: "Subscription", from_name: "Nocode" });
 r = await call("GET", "/api/admin/money", null, staff);
 check("shows under 'paid without a code'", r.json?.data?.pass?.unmatched?.some((u) => u.email === "nocode@example.com"), JSON.stringify(r.json?.data?.pass?.unmatched));
-check("…pass totals count real payments", r.json.data.pass.active === 1 && Math.abs(r.json.data.pass.paid30 - (1 + 2.99 * 3)) < 0.01, JSON.stringify(r.json.data.pass));
+check("…pass totals count real payments", r.json.data.pass.active === 1 && Math.abs(r.json.data.pass.paid30 - (1 + 1.99 * 3)) < 0.01, JSON.stringify(r.json.data.pass));
 r = await call("POST", "/api/admin/pass", { email: "nocode@example.com", days: 0 }, staff);
 const made = r.json?.data?.code;
 check("the owner makes them a code", /^LUCRIT-PASS-/.test(made || ""), JSON.stringify(r.json));
@@ -196,8 +196,8 @@ check("no code for an email that never paid", r.status === 400);
 r = await call("POST", "/api/admin/pass", { email: "winner@example.com", days: 7 }, staff);
 check("a giveaway: 7 free days and a code", /^LUCRIT-PASS-/.test(r.json?.data?.code || ""));
 r = await call("GET", "/api/admin/money", null, staff);
-check("…gifts don't count as money", Math.abs(r.json.data.pass.paid30 - (1 + 2.99 * 3)) < 0.01 && r.json.data.pass.active === 2, JSON.stringify(r.json.data.pass));
-r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t9", email: "", amount: "2.99" });
+check("…gifts don't count as money", Math.abs(r.json.data.pass.paid30 - (1 + 1.99 * 3)) < 0.01 && r.json.data.pass.active === 2, JSON.stringify(r.json.data.pass));
+r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t9", email: "", amount: "1.99" });
 check("a Ko-fi message without an email is ignored, not an error", r.status === 200 && r.json?.ignored);
 const offEnv = { ...env, KOFI_TOKEN: "" };
 const off = await worker.fetch(new Request("https://lucrit.test/api/kofi", { method: "POST", body: new URLSearchParams({ data: "{}" }) }), offEnv, { waitUntil() {} });
@@ -252,9 +252,19 @@ check("without the pass, the steps screen shows a Lucrit Pass link", await page.
   return false;
 }));
 
+await page.goto(`${AT}/creations/Maker/${pub.data.slug}`, { waitUntil: "domcontentloaded" });
+await page.waitForSelector('#script [data-passlink]', { timeout: 10000 }).catch(() => {});
+const passBtn = await page.$('#script .gate__actions [data-passlink]');
+check("the script's Get this script box offers Lucrit Pass, $1.99", Boolean(passBtn) && (await passBtn.getAttribute("href")) === "/pass"
+  && /Lucrit Pass · \$1\.99\/mo/.test(await passBtn.textContent()));
+check("…under the two sponsor buttons", await page.evaluate(() => [...document.querySelectorAll("#script .gate__actions > *")].map((n) => n.dataset.act || (n.dataset.passlink !== undefined ? "pass" : "")).join(",")) === "lootlabs,pass"
+  || await page.evaluate(() => [...document.querySelectorAll("#script .gate__actions > *")].at(-1)?.hasAttribute("data-passlink")));
+await passBtn?.click();
+await page.waitForURL(/\/pass$/, { timeout: 8000 }).catch(() => {});
+check("…and it opens /pass", new URL(page.url()).pathname === "/pass", page.url());
 await page.goto(AT + "/pass", { waitUntil: "domcontentloaded" });
 await page.waitForSelector("[data-claim]", { timeout: 8000 }).catch(() => {});
-check("/pass shows the price and Get my code", /\$2\.99/.test(await page.textContent("[data-state]")) && Boolean(await page.$("[data-claim]")));
+check("/pass shows the price and Get my code", /\$1\.99/.test(await page.textContent("[data-state]")) && Boolean(await page.$("[data-claim]")));
 const csp = (await (await realFetch(AT + "/pass")).headers.get("content-security-policy")) || "";
 check("/pass has a strict CSP (no inline scripts)", /script-src 'self';/.test(csp) && !/unsafe/.test(csp), csp);
 await page.click("[data-claim]");
@@ -262,7 +272,7 @@ await page.waitForSelector("[data-state] code", { timeout: 8000 }).catch(() => {
 const shown = (await page.textContent("[data-state] code").catch(() => "")) || "";
 check("Get my code shows a code and the Ko-fi button", /^LUCRIT-PASS-/.test(shown) && Boolean(await page.$('a[data-kofi][href="https://ko-fi.com/lucritscripts"]')), shown);
 const email = "pagebuyer@example.com";
-await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t10", email, amount: "2.99", type: "Subscription", message: shown });
+await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t10", email, amount: "1.99", type: "Subscription", message: shown });
 await page.waitForSelector(".pass__ok", { timeout: 12000 }).catch(() => {});
 check("after paying, the open page turns the pass on by itself", /Lucrit Pass is on/.test(await page.textContent("[data-state]")));
 check("…and this browser now has the hint", (await ctx.cookies()).some((c) => c.name === "lp" && c.value === "1"));
@@ -295,7 +305,7 @@ await spage.click('[data-admintab="money"]').catch(() => {});
 await spage.waitForSelector("[data-kofiform]", { timeout: 8000 }).catch(() => {});
 const body = (await spage.textContent(".sheet__body, body").catch(() => "")) || "";
 check("the Money tab draws: sponsors, sources, scripts, pass", /Which sponsor finishes more/.test(body) && /Where visitors come from/.test(body)
-  && /Blox Fruits Auto Farm/.test(body) && /Lucrit Pass \(\$2\.99/.test(body), body.slice(0, 300));
+  && /Blox Fruits Auto Farm/.test(body) && /Lucrit Pass \(\$1\.99/.test(body), body.slice(0, 300));
 await spage.click('[data-moneydays="30"]').catch(() => {});
 await spage.waitForTimeout(800);
 check("…and switches to 30 days", Boolean(await spage.$('[data-moneydays="30"].is-on')));
