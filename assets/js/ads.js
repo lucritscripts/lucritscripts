@@ -55,11 +55,11 @@ export function loadAds() {
  *
  * 20 Oct 2026, "calm it down": the Multitag (popunder on tap, the full-screen
  * vignette) no longer starts the moment the page loads. It waits until the
- * visitor has been on the site for 30 seconds — counted across page loads in
+ * visitor has been on the site for a while (10 s since Jan 2027) — counted across page loads in
  * this tab, so moving between pages doesn't restart the wait. How often each
  * format shows after that is still set on the zone in Monetag.
  */
-export const ADS_DELAY_MS = 30 * 1000;
+export const ADS_DELAY_MS = 10 * 1000;   // Jan 2027: "run more monetags" (was 30 s, from Oct's "calm it down")
 export function scheduleAds() {
   let first = Date.now();
   try {

@@ -22,6 +22,13 @@
 // still running resets the one that was already running (the one with the
 // least time left) and says so.
 //
+// Remembered per browser (Jan 2027, "make this percentage go up": 44% of the
+// people who saw the steps finished them, because every unlock asked all four
+// again). A finished step is saved the moment it's done, so it isn't asked
+// again: Join Discord and Subscribe for 60 days (per invite and channel), Like
+// and Watch per video — a new upload asks for those two again. Only the steps
+// still left are shown; with none left, the unlock goes straight on.
+//
 // YouTube and Discord don't tell a website who subscribed, liked or joined, so
 // tasks 1–3 ask; they can't check. Task 4 is measured from the player itself.
 // The links come from /api/config (social), set in /admin → Unlock tasks.
@@ -39,6 +46,28 @@ const WAIT_MS = (typeof window !== "undefined" && Number(window.__lucritSocialWa
 const WATCH_MS = (typeof window !== "undefined" && Number(window.__lucritWatchMs)) || 30000;
 const FALLBACK_DISCORD = "https://discord.gg/u5mCFs3T4W";
 const EMBED_BASE = () => (typeof window !== "undefined" && window.__lucritYtEmbedBase) || "https://www.youtube.com/embed/";
+
+const MEMO_KEY = "lucrit:steps";
+const MEMO_MS = 60 * 86400 * 1000;
+const memoKey = (t) => (t.kind === "watch" ? "watch:" + t.vid : `${t.id}:${t.href}`);
+function memoRead() {
+  try { const m = JSON.parse(localStorage.getItem(MEMO_KEY) || "{}"); return m && typeof m === "object" ? m : {}; } catch { return {}; }
+}
+/** True when this browser already did this step (and it hasn't run out). */
+function remembered(t) {
+  const at = memoRead()[memoKey(t)];
+  return typeof at === "number" && Date.now() - at < MEMO_MS;
+}
+function remember(t) {
+  try {
+    const m = memoRead(), now = Date.now();
+    m[memoKey(t)] = now;
+    for (const k of Object.keys(m)) if (!(typeof m[k] === "number" && now - m[k] < MEMO_MS)) delete m[k];
+    localStorage.setItem(MEMO_KEY, JSON.stringify(m));
+  } catch { /* private mode: they just get asked again */ }
+}
+/** The steps this browser still has to do. */
+const pending = (c) => tasksFrom(c).filter((t) => !remembered(t));
 
 let cfg = null, asking = null;
 /** The links, fetched once per page. Call early so the first press needn't wait. */
@@ -152,9 +181,8 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
   if (typeof navigator !== "undefined" && navigator.webdriver) {
     try { if (localStorage.getItem("lucrit:socialtest") !== "1") { onContinue?.(); return; } } catch { onContinue?.(); return; }
   }
-  if (cfg && !tasksFrom(cfg).length) { onContinue?.(); return; }
+  if (cfg && !pending(cfg).length) { onContinue?.(); return; }
 
-  track("steps_open");
   const scrim = el("div", S.scrim);
   scrim.setAttribute("role", "dialog");
   scrim.setAttribute("aria-modal", "true");
@@ -168,7 +196,7 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
   const watch = { started: false, done: false, ms: 0, playing: false, heard: false, last: 0 };
   let tasks = [];
   let timer = 0, hello = 0;
-  let notice = "";
+  let notice = "", skipped = 0;
 
   // The parts that are redrawn, and the player, which never is (redrawing it
   // would restart the video).
@@ -214,7 +242,9 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
     head.append(
       el("p", S.kicker, `Before ${sponsor} · ${n}/${tasks.length} done`),
       el("h2", S.h, "Support us to unlock"),
-      el("p", S.p, `Do these ${tasks.length} quick steps, one at a time, then continue to ${sponsor}.`),
+      el("p", S.p, skipped
+        ? `Only ${tasks.length} ${tasks.length === 1 ? "step" : "steps"} left: you did the others last time. Then continue to ${sponsor}.`
+        : `Do these ${tasks.length} quick steps, one at a time, then continue to ${sponsor}.`),
     );
     noteEl.textContent = notice;
     noteEl.hidden = !notice;
@@ -356,11 +386,11 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
     for (const t of tasks) {
       if (t.kind !== "tab") continue;
       const st = state[t.id];
-      if (st && !st.done && st.opened && now - st.opened >= WAIT_MS && !document.hidden) { st.done = true; changed = true; }
+      if (st && !st.done && st.opened && now - st.opened >= WAIT_MS && !document.hidden) { st.done = true; remember(t); changed = true; }
     }
     if (watch.started && !watch.done && watch.playing && !document.hidden) {
       watch.ms += Math.min(1000, Math.max(0, now - (watch.last || now)));
-      if (watch.ms >= WATCH_MS) { watch.ms = WATCH_MS; watch.done = true; tell("pauseVideo"); }
+      if (watch.ms >= WATCH_MS) { watch.ms = WATCH_MS; watch.done = true; if (watchTask) remember(watchTask); tell("pauseVideo"); }
       changed = true;
     }
     watch.last = now;
@@ -392,8 +422,11 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
 
   card.textContent = "Loading…";
   loadSocial().then((c) => {
-    tasks = tasksFrom(c);
+    const all = tasksFrom(c);
+    tasks = all.filter((t) => !remembered(t));
+    skipped = all.length - tasks.length;
     card.innerHTML = "";
+    if (tasks.length) track("steps_open");
     if (!tasks.length) {
       // Nothing to ask after all. This is no longer the original click, so
       // offer a single Continue press rather than jumping (the sponsor tab
