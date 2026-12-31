@@ -216,10 +216,10 @@ check("it plays, with seeking", mid.status === 206 && Buffer.from(await mid.arra
 console.log("\nYouTube text and approval");
 check("the finished video is logged", p.log.some((l) => l.action === "Video edited"));
 await fill({ yt_title: "🔥 CHOP A TREE SCRIPT", yt_tags: "dj hub", yt_hashtags: "#Roblox", yt_descr: "🔗 GET SCRIPT: {{LISTING_URL}}\n💬 JOIN THE DISCORD: https://discord.gg/u5mCFs3T4W" });
-check("the real listing link is put in", st("metadata").state === "completed" && p.ytDescr.startsWith(`🔗 GET SCRIPT: ${p.listingUrl}\n`), p.ytDescr);
+check("the real listing link is put in (with ?ref=yt for the Money tab)", st("metadata").state === "completed" && p.ytDescr.startsWith(`🔗 GET SCRIPT: ${p.listingUrl}?ref=yt\n`), p.ytDescr);
 const full = p.ytDescr; await save({ yt_descr: "No link here" });
 check("a description without the listing isn't done", st("metadata").state !== "completed");
-await save({ yt_descr: "Script: {{LISTING_URL}}" }); check("the placeholder fills itself in", p.ytDescr === "Script: " + p.listingUrl); await save({ yt_descr: full });
+await save({ yt_descr: "Script: {{LISTING_URL}}" }); check("the placeholder fills itself in", p.ytDescr === "Script: " + p.listingUrl + "?ref=yt"); await save({ yt_descr: full });
 await tick(); await tick();
 check("then it waits for him", st("approval").state === "review" && !S.yt.some((x) => x[0] === "open"));
 {
