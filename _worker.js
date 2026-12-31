@@ -6652,6 +6652,13 @@ async function ytPutBase64(env, row, { kind, name, mime, b64, basedOn = "" }) {
   await ytFileReady(env, row, { id, kind, name });
   return id;
 }
+/** Which clip a frame came from: "a.mp4 @ 3.0s" and "a.mp4 0:00 to 0:36" are both "a.mp4". */
+const ytClipOf = (name) => String(name).replace(/ @ [\d.]+s$| \d+:\d\d to \d+:\d\d$/, "");
+/** Frames belong to their clip. This drops the ones whose clip is gone, except those of a clip being added now. */
+async function ytDropLooseFrames(env, projectId, adding = "") {
+  const files = await ytFiles(env, projectId), clips = new Set(files.filter((f) => f.kind === "gameplay").map((f) => f.name).concat(adding || []));
+  for (const f of files) if (["frames", "still"].includes(f.kind) && !clips.has(ytClipOf(f.name))) await ytDrop(env, `id = ?`, f.id);
+}
 /** The new file is complete: it counts now, and replaces the old one of its kind. */
 async function ytFileReady(env, row, file, by = "") {
   const un = ytUnapprove(row, file.kind === "thumbnail" ? ["thumbnail"] : ["voiceover", "video"].includes(file.kind) ? ["package"] : []);
@@ -6673,6 +6680,10 @@ async function handleYtFileAdd(request, env, { id }) {
   if (row.youtube_url && kind !== "short") return bad(400, "This video is on YouTube, so its files are final.");
   if (!Object.hasOwn(YT_FILE_KINDS, kind)) return bad(400, "That isn't a kind of file this keeps.");
   const fid = "yf_" + randomHex(8), at = nowSec(), name = clip(body.name || kind, 160);
+  if (kind === "frames" || kind === "still") {   // the same clip again replaces its frames, and a removed clip's don't count
+    await ytDropLooseFrames(env, id, ytClipOf(name));
+    await ytDrop(env, `project_id = ? AND kind = ? AND name = ? AND ready = 1`, id, kind, name);
+  }
   const have = (await ytFiles(env, id)).filter((f) => f.kind === kind).length;
   if (YT_MANY.has(kind) && have >= (YT_STORED[kind]?.[2] || YT_CLIPS)) return bad(400, `A project keeps up to ${YT_STORED[kind]?.[2] || YT_CLIPS} of these. Remove one first.`);
 
@@ -6769,6 +6780,7 @@ async function handleYtFile(request, env, { id }) {
     const row = await ytGet(env, file.project_id);
     if (row?.youtube_url) return bad(400, "This video is on YouTube, so its files are final.");
     await ytDrop(env, `id = ?`, id);
+    if (file.kind === "gameplay") await ytDropLooseFrames(env, row.id);
     await env.DB.batch([ytUpdate(env, row.id, ytUnapprove(row, file.kind === "thumbnail" ? ["thumbnail"] : ["voiceover", "video"].includes(file.kind) ? ["package"] : [])),
       ytLogStmt(env, row, "File removed", `${YT_FILE_KINDS[file.kind]}: ${file.name}`)]);
     return ytAnswer(env, row.id);

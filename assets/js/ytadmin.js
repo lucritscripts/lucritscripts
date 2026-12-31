@@ -566,7 +566,8 @@ export function createYtPanel({ get, send, onLocked }) {
           say(`Reading ${file.name}${tag}`, 1);
           let clip = null;
           try { clip = await readClip(file, (p) => say(`Reading ${file.name}${tag}`, p)); } catch (e) { warn.push(`${file.name}: ${e.message}`); }
-          if (clip) for (const x of clip) await sendSmall(id, x.kind, x.blob, x.name, "image/jpeg");
+          // Frames are extras: if they can't be saved, the video still is. (A locked panel throws null and stops here.)
+          if (clip) try { for (const x of clip) await sendSmall(id, x.kind, x.blob, x.name, "image/jpeg"); } catch (e) { if (!e) throw e; }
           if (local) check(await send(`${API}/projects/${id}/files`, "POST", { kind, name: file.name, location: `${folder.replace(/[\\/]+$/, "")}\\${file.name}` }));
           else await sendBig(id, kind, file);
         } else if (kind === "video") { say(`Uploading ${file.name}`, 1); await sendBig(id, kind, file); }

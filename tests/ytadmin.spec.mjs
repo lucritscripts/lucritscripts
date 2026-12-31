@@ -102,6 +102,25 @@ check("can't start without gameplay", /gameplay/.test((await run("start")).error
 check("a video can't go in without storage, and it says so", (await call("POST", P + "/files", { kind: "gameplay", name: "a.mp4", mime: "video/mp4", size: 1000 })).status === 503);
 check("…but one in his folder counts", (await call("POST", P + "/files", { kind: "gameplay", location: "C:\\Users\\me\\Videos\\Lucrit Studio\\a.mp4" })).ok);
 check("needs a game name or a menu screenshot", (await run("start")).status === 400);
+{
+  // The bug of 31 Dec 2026: removed videos left their frames behind, and those used up the project's room.
+  const count = (kind, like = "%") => env.DB._raw.prepare("SELECT COUNT(*) n FROM yt_files WHERE project_id = ? AND kind = ? AND name LIKE ? AND ready = 1").get(p.id, kind, like).n;
+  const clipIds = [];
+  for (const c of ["one.mp4", "two.mp4", "three.mp4"]) {
+    for (let i = 0; i < 8; i++) await small("still", jpg, "image/jpeg", `${c} @ ${i}.5s`);
+    await small("frames", jpg, "image/jpeg", `${c} 0:00 to 0:36`);
+    const r = await call("POST", P + "/files", { kind: "gameplay", name: c, location: "C:\\Clips\\" + c }); clipIds.push(r.data.files.find((f) => f.name === c).id);
+  }
+  check("three videos fill the room for stills", count("still") === 24);
+  await call("DELETE", `${Y}/files/${clipIds[0]}`);
+  check("removing a video removes its frames, and only its own", count("still") === 16 && count("still", "one.mp4%") === 0 && count("frames", "two.mp4%") === 1 && count("frames", "one.mp4%") === 0);
+  await small("still", jpg, "image/jpeg", "two.mp4 @ 0.5s");
+  check("the same clip again replaces its frames", count("still") === 16);
+  env.DB._raw.prepare("DELETE FROM yt_files WHERE project_id = ? AND name IN ('two.mp4', 'three.mp4')").run(p.id);   // how his project looked: frames, no videos
+  await small("still", jpg, "image/jpeg", "four.mp4 @ 0.5s");
+  check("leftovers from before clear up by themselves", count("still") === 1 && count("still", "four.mp4%") === 1);
+  env.DB._raw.prepare("DELETE FROM yt_files WHERE project_id = ? AND kind = 'still'").run(p.id); await load();
+}
 await small("gui", jpg, "image/jpeg", "farm tab.jpg");
 check("started", (await run("start")).ok && p.running && st("uploads").state === "completed");
 
@@ -415,6 +434,14 @@ await A.locator('[data-ytfile="gameplay"] .yt__clip').waitFor({ timeout: 60000 }
 const clip = env.DB._raw.prepare("SELECT kind, COUNT(*) n FROM yt_files WHERE project_id = (SELECT id FROM yt_projects ORDER BY created_at DESC, rowid DESC LIMIT 1) AND ready = 1 GROUP BY kind").all();
 check("frames are taken from a video in his folder, which isn't uploaded", clip.find((c) => c.kind === "frames")?.n === 2 && clip.find((c) => c.kind === "still")?.n >= 4 && /Lucrit Studio/.test(await A.locator('[data-ytfile="gameplay"]').innerText()), JSON.stringify(clip));
 const sheet = env.DB._raw.prepare("SELECT data FROM yt_file_chunks WHERE file_id = (SELECT id FROM yt_files WHERE kind = 'frames' ORDER BY rowid DESC LIMIT 1)").get(); fs.writeFileSync("/tmp/st-sheet.jpg", Buffer.from(sheet.data, "base64"));
+{
+  const pid = env.DB._raw.prepare("SELECT id FROM yt_projects ORDER BY created_at DESC, rowid DESC LIMIT 1").get().id, had = env.DB._raw.prepare("SELECT COUNT(*) n FROM yt_files WHERE project_id = ? AND kind = 'gameplay'").get(pid).n;
+  const fill = env.DB._raw.prepare("INSERT INTO yt_files (id, project_id, kind, name, mime, size, chunks, ready, at) VALUES (?, ?, 'still', ?, 'image/jpeg', 1, 1, 1, 1)"); for (let i = 0; i < 24; i++) fill.run("yf_full" + i, pid, `game.webm @ ${900 + i}.0s`);
+  fs.copyFileSync("/tmp/game.webm", "/tmp/game2.webm"); await A.locator("[data-ytfolder]").setInputFiles("/tmp/game2.webm");
+  await page.waitForFunction((n) => document.querySelectorAll('[data-ytfile="gameplay"] .yt__clip').length > n, had, { timeout: 60000 });
+  check("a full set of frames never stops a video from being saved", env.DB._raw.prepare("SELECT COUNT(*) n FROM yt_files WHERE project_id = ? AND kind = 'gameplay'").get(pid).n === had + 1);
+  env.DB._raw.prepare("DELETE FROM yt_files WHERE id LIKE 'yf_full%' OR (project_id = ? AND name LIKE 'game2.webm%')").run(pid);
+}
 const before = r2.size; await A.locator('[data-ytupload="gameplay"]').setInputFiles("/tmp/game.webm");
 await A.locator('[data-ytfile="gameplay"] video').waitFor({ timeout: 60000 });
 await page.waitForFunction(() => document.querySelector('[data-ytfile="gameplay"] video').readyState >= 1);
