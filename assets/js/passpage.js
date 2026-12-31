@@ -1,4 +1,4 @@
-// /pass — Lucrit Pass, $2.99 a month on Ko-fi (31 Dec 2026).
+// /pass — Lucrit Pass, $1.99 a month on Ko-fi (31 Dec 2026; was $2.99).
 //
 // 1. "Get my code" asks the server for a code tied to this browser.
 // 2. They paste it in Ko-fi's message box and pay.
@@ -37,7 +37,7 @@ function paint(d) {
     return;
   }
   if (!d.kofiUrl) {
-    box.innerHTML = `<p class="pass__price">${esc(d.price || "$2.99")} <small>a ${esc(d.per || "month")}</small></p>
+    box.innerHTML = `<p class="pass__price">${esc(d.price || "$1.99")} <small>a ${esc(d.per || "month")}</small></p>
       <p class="pass__warn">Coming very soon — the checkout isn't switched on yet. Check back shortly.</p>`;
     return;
   }

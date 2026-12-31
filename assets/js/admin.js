@@ -212,7 +212,7 @@ export function createAdminPage({ onChanged } = {}) {
         ${days.map((r) => `<tr><td>${esc(r.day)}</td><td>${fmt(n(r, "visit"))}</td><td>${fmt(n(r, "steps_done"))}</td><td>${fmt(unlocks(r))}</td><td>${fmt(keys(r))}</td><td>${fmt(n(r, "pass_paid"))}</td></tr>`).join("")}
       </tbody></table>` : `<p class="muted">No days yet.</p>`}
 
-      <h3 style="margin:22px 0 6px">Lucrit Pass ($2.99 a month, Ko-fi)</h3>
+      <h3 style="margin:22px 0 6px">Lucrit Pass ($1.99 a month, Ko-fi)</h3>
       ${p.configured ? `<p class="muted" style="margin:0 0 8px">Ko-fi is connected. Webhook address: <code>https://lucritscripts.site/api/kofi</code></p>`
         : `<p class="note note--warn">Not switched on yet: in Ko-fi, Settings → API → Webhooks, set the address to <code>https://lucritscripts.site/api/kofi</code>, then put its verification token in Cloudflare as <code>KOFI_TOKEN</code> (Pages → lucrit → Settings → Variables, encrypted) and redeploy.</p>`}
       <form data-kofiform style="display:flex;gap:8px;flex-wrap:wrap;max-width:620px">

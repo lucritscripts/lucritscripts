@@ -156,6 +156,7 @@ export function createExecutorsPage() {
         <div class="gate__actions">
           ${providers.map((p, i) => `<a class="btn btn--primary${i ? " btn--alt" : ""}" data-xunlock="${p}"
               href="/unlock/${p}?s=${encodeURIComponent(x.id)}">Unlock with ${esc(NAME[p])}</a>`).join("")}
+          <a class="btn btn--pass" href="/pass" data-passlink>Skip the steps: Lucrit Pass · $1.99/mo</a>
         </div>
         <p class="gate__note">You'll come straight back here with the download link showing.</p>
       </div>`;

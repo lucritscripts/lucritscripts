@@ -264,7 +264,7 @@ export function socialGate({ sponsor = "the sponsor", onContinue, onCancel } = {
     const x = el("button", S.close, "Cancel");
     x.type = "button";
     x.dataset.socialcancel = "";
-    const pass = el("a", "display:block;margin-top:12px;text-align:center;color:#ffd84d;font-size:14px;font-weight:600;text-decoration:none", "Skip every step and every ad: Lucrit Pass, $2.99/month →");
+    const pass = el("a", "display:block;margin-top:12px;text-align:center;color:#ffd84d;font-size:14px;font-weight:600;text-decoration:none", "Skip every step and every ad: Lucrit Pass, $1.99/month →");
     pass.href = "/pass"; pass.target = "_blank"; pass.rel = "noopener";
     goWrap.append(go, x, pass);
   }

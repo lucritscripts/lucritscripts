@@ -1206,6 +1206,8 @@ export function createScriptPage({ onRequireAuth, getLibrary = () => [], onOpenS
             <button class="btn btn--primary${i ? " btn--alt" : ""}" data-act="${esc(id)}" ${busy ? "disabled" : ""}>
               ${busy ? "Opening…" : `Unlock with ${esc(LABEL[id] || id)}`}
             </button>`).join("")}
+          <!-- Lucrit Pass (Jan 2027): no steps, no ads, $1.99 a month. -->
+          <a class="btn btn--pass" href="/pass" data-passlink>Skip the steps: Lucrit Pass · $1.99/mo</a>
         </div>
         <p class="gate__note">You'll come straight back here with the script open,
            and it stays unlocked for ${account.unlockMinutes} minutes.</p>`;
