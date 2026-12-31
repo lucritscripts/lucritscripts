@@ -1249,7 +1249,7 @@ async function handleScriptList(request, env) {
   for (const g of mine.results || []) {
     if (grantOpens(env, g)) held.set(g.script_id, Math.max(0, g.expires - now));
   }
-  const staff = await staffBypass(request, env);
+  const staff = await openBypass(request, env);
 
   return ok({
     total: Number(counted?.n || 0),
@@ -1337,7 +1337,7 @@ async function handleScriptGet(request, env, { id }) {
   // anything, and it often does not: a laptop an hour fast would show an
   // unlock that expired before it started. A duration is measured entirely
   // here and stays true whatever their clock says.
-  const staff = await staffBypass(request, env);
+  const staff = await openBypass(request, env);
   const unlockedFor = !staff && grantOpens(env, grant)
     ? Math.max(0, grant.expires - nowSec())
     : null;
@@ -1634,6 +1634,8 @@ async function handleScriptCode(request, env, { id }) {
   // Staff with the admin passcode entered: straight through, and not counted
   // as a copy — checking a script isn't somebody using it.
   if (await staffBypass(request, env)) return ok({ data: payload, staff: true });
+  // Lucrit Pass (Dec 2026): paid for, so the code comes straight through.
+  if (await passOf(request, env)) return ok({ data: payload, pass: true });
 
   const subject = await grantSubject(request, env, user);
   const grant = await env.DB.prepare(
@@ -1860,7 +1862,7 @@ const GETKEY_MAX_MS = 8 * 3600 * 1000;
  */
 const GK_TTL_SEC = 3 * 3600;
 
-async function handleGetKeyLvGo(request, env) {
+async function handleGetKeyLvGo(request, env, _params, ctx) {
   const ip = clientIp(request);
   if (!(await underLimit(env, `gklv:${ip}`, 30, 600)))
     return bad(429, "Too many tries from this connection. Try again shortly.");
@@ -1883,6 +1885,7 @@ async function handleGetKeyLvGo(request, env) {
   ).bind(clickId, `getkey:${gk}:${step}`, now, now + CLICK_TTL_SEC).run();
   const site = env.SITE_URL || new URL(request.url).origin;
   const url = linkvertiseLink(env, `${site}/api/unlock/lv/${clickId}`, clickId.replace(/\D/g, "").slice(0, 6) || "1");
+  if (step === 1) statServer(env, request, "keystart_linkvertise", "", ctx);
   return ok({ data: { url, gk, step } });
 }
 
@@ -1906,7 +1909,7 @@ async function handleGetKeyLvCheck(request, env) {
  * referrer check, so those are counted but not server-verified. Rate limited
  * per IP so the number can't be pumped from a console.
  */
-async function handleGetKeyMade(request, env) {
+async function handleGetKeyMade(request, env, _params, ctx) {
   const body = await request.json().catch(() => ({}));
   const key = String(body.key || "");
   if (!GETKEY_FORMAT.test(key)) return bad(400, "That isn't a Lucrit key.");
@@ -1925,6 +1928,7 @@ async function handleGetKeyMade(request, env) {
   await env.DB.prepare(
     `INSERT OR IGNORE INTO key_events (key_hash, at, via, verified) VALUES (?, ?, ?, ?)`
   ).bind(hash, nowSec(), via, verified).run();
+  statServer(env, request, body.pass ? "key_pass" : "key_" + via, "", ctx);
   return ok({ counted: true, verified: Boolean(verified) });
 }
 
@@ -2698,7 +2702,7 @@ const linkvertiseFlowOn = (env) => unlockProviders(env).includes("linkvertise") 
 const FLOW_NAMES = { lootlabs: "LootLabs", linkvertise: "Linkvertise" };
 
 /** POST /api/unlock/flow { scriptId, provider } — begin at step 1. */
-async function handleFlowStart(request, env) {
+async function handleFlowStart(request, env, _params, ctx) {
   const ip = clientIp(request);
   if (!(await underLimit(env, `flow:${ip}`, 30, 600)))
     return bad(429, "Too many unlocks from this connection. Try again shortly.");
@@ -2721,6 +2725,7 @@ async function handleFlowStart(request, env) {
   const id = randomHex(16);
   const flow = { s: script.id, p: provider, step: 1, total: FLOW_STEPS, click: "", at: nowSec() };
   await flowSave(env, id, flow);
+  statServer(env, request, "start_" + provider, script.id, ctx);
   return ok({ data: flowView(id, flow, script) });
 }
 
@@ -2786,7 +2791,7 @@ async function handleFlowGo(request, env) {
  * can trail the visitor by a few seconds, so wait a little, then answer
  * `pending` and let the page keep asking (same as the one-step claim).
  */
-async function handleFlowCheck(request, env) {
+async function handleFlowCheck(request, env, _params, ctx) {
   const ip = clientIp(request);
   if (!(await underLimit(env, `flowcheck:${ip}`, 60, 600)))
     return bad(429, "Too many attempts. Try again shortly.");
@@ -2842,6 +2847,7 @@ async function handleFlowCheck(request, env) {
     `INSERT INTO unlock_events (id, script_id, author_id, subject, provider, verified, at)
      VALUES (?, ?, ?, ?, ?, 1, ?)`
   ).bind("e_" + randomHex(8), script.id, script.author_id, subject, flow.p || "lootlabs", now).run();
+  statServer(env, request, "unlock_" + (flow.p === "linkvertise" ? "linkvertise" : "lootlabs"), script.id, ctx);
   await env.DB.prepare(`DELETE FROM cache WHERE k = ?`).bind("flow:" + flowId).run().catch(() => {});
 
   const full = await flowScript(env, script.id);
@@ -2873,7 +2879,7 @@ async function handleUnlockPostback(request, env) {
   return new Response("ok", { status: 200, headers: { "Cache-Control": "no-store" } });
 }
 
-async function handleUnlockClaim(request, env) {
+async function handleUnlockClaim(request, env, _params, ctx) {
   const ip = clientIp(request);
   if (!(await underLimit(env, `claim:${ip}`, 40, 600)))
     return bad(429, "Too many attempts. Try again shortly.");
@@ -2977,6 +2983,7 @@ async function handleUnlockClaim(request, env) {
     `INSERT INTO unlock_events (id, script_id, author_id, subject, provider, verified, at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).bind("e_" + randomHex(8), script.id, script.author_id, subject, provider, verified, now).run();
+  if (verified) statServer(env, request, "unlock_" + (provider === "linkvertise" ? "linkvertise" : "lootlabs"), script.id, ctx);
 
   // The countdown starts here, so the claim says how long it runs for. Without
   // this the page would have to re-fetch the script just to learn the number
@@ -4187,7 +4194,7 @@ async function announceScript(env, script, authorName) {
 
   const site = env.SITE_URL || "https://lucritscripts.site";
   const link = `${site}/creations/${encodeURIComponent(authorName)}/${encodeURIComponent(
-    String(script.id).replace(/^s_/, ""))}`;
+    String(script.id).replace(/^s_/, ""))}?ref=discord`;
 
   // Only an https thumbnail. Uploaded artwork is stored as a data: URL, which
   // Discord cannot fetch — sending one produces an embed with a broken image
@@ -4634,7 +4641,7 @@ function getScriptButton(env, script, author, { state = "live" } = {}) {
   if (state !== "live") return [];
   const site = env.SITE_URL || "https://lucritscripts.site";
   const slug = String(script.id).replace(/^s_/, "");
-  const link = `${site}/creations/${encodeURIComponent(author)}/${encodeURIComponent(slug)}`;
+  const link = `${site}/creations/${encodeURIComponent(author)}/${encodeURIComponent(slug)}?ref=discord`;
   return [{
     type: 1,
     components: [{ type: 2, style: 5, label: "🔗 Get Script", url: link }],
@@ -4644,7 +4651,7 @@ function getScriptButton(env, script, author, { state = "live" } = {}) {
 function scriptEmbed(env, script, author, { state = "live" } = {}) {
   const site = env.SITE_URL || "https://lucritscripts.site";
   const slug = String(script.id).replace(/^s_/, "");
-  const link = `${site}/creations/${encodeURIComponent(author)}/${encodeURIComponent(slug)}`;
+  const link = `${site}/creations/${encodeURIComponent(author)}/${encodeURIComponent(slug)}?ref=discord`;
   const who = `${site}/creators/${encodeURIComponent(author)}`;
   const gone = state !== "live";
 
@@ -4975,7 +4982,7 @@ async function postScriptEverywhere(env, script, author) {
   const slug = String(script.id).replace(/^s_/, "");
   await feedLine(env, "latest-scripts",
     `🆕 **${clip(script.title, 80)}** · ${clip(script.game || "Roblox", 40)} · by @${author}\n` +
-    `${site}/creations/${encodeURIComponent(author)}/${encodeURIComponent(slug)}`);
+    `${site}/creations/${encodeURIComponent(author)}/${encodeURIComponent(slug)}?ref=discord`);
 
   let landed = 0;
   for (const t of targets) {
@@ -5687,7 +5694,7 @@ function readExecutor(body) {
  */
 async function executorUnlocked(request, env, id) {
   if (unlockProviders(env).length === 0) return { open: true, left: null };
-  if (await staffBypass(request, env)) return { open: true, left: null };
+  if (await openBypass(request, env)) return { open: true, left: null };
   const user = await currentUser(request, env);
   const subject = await grantSubject(request, env, user);
   const grant = await env.DB.prepare(
@@ -6228,6 +6235,9 @@ const YT_DEFAULTS = {
   autoUpload: "off",   // "on" once YouTube has passed the app: before that it locks every video it gets this way on private
 };
 
+/** The listing link as it goes in a YouTube description: ?ref=yt, so the Money tab can credit the channel. */
+const ytRefUrl = (u) => (u && !/[?&]ref=/.test(u) ? u + (u.includes("?") ? "&" : "?") + "ref=yt" : u);
+
 const ytSchemaDone = new WeakMap();
 function ensureYtSchema(env) {
   if (ytSchemaDone.has(env.DB)) return ytSchemaDone.get(env.DB);
@@ -6532,7 +6542,7 @@ async function handleYtProject(request, env, { id }) {
   if (f.error) return bad(400, f.error);
   if (f.values.name === "") return bad(400, "Give the project a name.");
   // {{LISTING_URL}} in the YouTube description becomes the real link once it exists.
-  if (row.listing_url && f.values.yt_descr) f.values.yt_descr = f.values.yt_descr.replaceAll("{{LISTING_URL}}", row.listing_url);
+  if (row.listing_url && f.values.yt_descr) f.values.yt_descr = f.values.yt_descr.replaceAll("{{LISTING_URL}}", ytRefUrl(row.listing_url));
   const changed = Object.keys(f.values).filter((k) => f.values[k] !== row[k]);
   if (!changed.length) return ytAnswer(env, id);
   if (row.youtube_url && changed.some((k) => k !== "notes")) return bad(400, "This video is on YouTube. Only its notes can still change here.");
@@ -6838,7 +6848,7 @@ async function ytDoListingUrl(env, row, files, step) {
   await step("Opening the page as a visitor", 60);
   const c = await ytListingCheck(env, row.listing_id);
   if (!c.ok) throw new Error(c.note);
-  return { listing_url: c.url, listing_thumb: row.listing_thumb ? thumb.id : "", yt_descr: row.yt_descr.replaceAll("{{LISTING_URL}}", c.url),
+  return { listing_url: c.url, listing_thumb: row.listing_thumb ? thumb.id : "", yt_descr: row.yt_descr.replaceAll("{{LISTING_URL}}", ytRefUrl(c.url)),
     verified: JSON.stringify({ ...ytJson(row.verified), listing: { ok: true, note: c.note, at: nowSec() } }) };
 }
 
@@ -7187,7 +7197,7 @@ async function handleYtLink(request, env, { id }) {
   if (row.listing_id) return bad(400, "This project already has a website listing.");
   const sid = m[1].startsWith("s_") ? m[1] : "s_" + m[1], c = await ytListingCheck(env, sid);
   if (!c.ok) return bad(400, "That script page isn't on the site.");
-  await env.DB.batch([ytUpdate(env, id, { listing_id: sid, listing_url: c.url, listing_at: nowSec(), yt_descr: row.yt_descr.replaceAll("{{LISTING_URL}}", c.url) }), ytLogStmt(env, row, "Website listing linked", c.url)]);
+  await env.DB.batch([ytUpdate(env, id, { listing_id: sid, listing_url: c.url, listing_at: nowSec(), yt_descr: row.yt_descr.replaceAll("{{LISTING_URL}}", ytRefUrl(c.url)) }), ytLogStmt(env, row, "Website listing linked", c.url)]);
   return ytSettled(env, id);
 }
 
@@ -7540,6 +7550,14 @@ const ROUTES = {
   "POST /api/getkey/progress": handleGetKeyProgress,
   "POST /api/csp": handleCspReport,
   "GET  /api/admin/social": handleAdminSocialGet,
+  "GET  /api/admin/money": handleAdminMoney,
+  "POST /api/admin/pass": handleAdminPass,
+  "POST /api/ev": handleStatEvent,
+  "GET  /api/pass": handlePassGet,
+  "POST /api/pass/claim": handlePassClaim,
+  "POST /api/pass/redeem": handlePassRedeem,
+  "POST /api/pass/off": handlePassOff,
+  "POST /api/kofi": handleKofi,
   "POST /api/admin/social": handleAdminSocialSet,
   "GET /api/admin/csp": handleAdminCsp,
   "POST /api/scripts": handleScriptPublish,
@@ -7608,6 +7626,389 @@ const APP_ROUTES = [
   /^\/executors(\/[^/]+)?\/?$/,
   /^\/unlock\/[a-z]+\/?$/,
 ];
+
+/* ═════════════════════════════════════ money: where visitors come from (Dec 2026) ══ */
+//
+// "we need to improve profit margins" (31 Dec 2026). The sponsor dashboards say
+// how much was earned, but not which video, script or sponsor earned it. This
+// counts the steps of every unlock on the site itself, per day, per traffic
+// source and per script:
+//
+//   visit → steps_open → steps_done → start_<sponsor> → unlock_<sponsor>
+//   (keys: keystart_<sponsor> → key_<sponsor>; the pass: pass_view → pass_paid)
+//
+// Only counts, never who: a row is (day, source, script, event, n). The source
+// is ?ref= on the link someone followed (yt, tiktok, discord…), or where the
+// browser says they came from, kept for 30 days in a small `lref` cookie so the
+// unlock later on is credited to the same place.
+
+const STAT_EVENTS = new Set([
+  "visit", "steps_open", "steps_done",
+  "keystart_lootlabs", "keystart_linkvertise",
+  "pass_view", "pass_claim",
+]);
+const STAT_SERVER = /^(start|unlock|key|keystart)_(lootlabs|linkvertise)$|^key_pass$|^pass_(paid|redeem)$/;
+const cleanRef = (v) => {
+  const s = String(v || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 40);
+  return s || "";
+};
+const cleanStatScript = (v) => (/^[sx]_[A-Za-z0-9_-]{2,60}$/.test(String(v || "")) ? String(v) : "");
+
+/** The day in Central time, which is how the owner reads his dashboards. */
+function statDay(at = Date.now()) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(at));
+  } catch { return new Date(at - 6 * 3600e3).toISOString().slice(0, 10); }
+}
+
+const moneySchemaDone = new WeakMap();
+function ensureMoneySchema(env) {
+  if (moneySchemaDone.has(env.DB)) return moneySchemaDone.get(env.DB);
+  const p = (async () => {
+    for (const sql of [
+      `CREATE TABLE IF NOT EXISTS stats_daily (
+         day TEXT NOT NULL, ref TEXT NOT NULL, script TEXT NOT NULL, ev TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0,
+         PRIMARY KEY (day, ref, script, ev))`,
+      `CREATE TABLE IF NOT EXISTS passes (
+         email TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', until INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS pass_payments (
+         id TEXT PRIMARY KEY, email TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT '',
+         kind TEXT NOT NULL DEFAULT '', code TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS pass_codes (
+         code TEXT PRIMARY KEY, email TEXT NOT NULL DEFAULT '', secret_hash TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS pass_tokens (
+         token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, at INTEGER NOT NULL)`,
+    ]) await env.DB.prepare(sql).run();
+  })();
+  p.catch(() => moneySchemaDone.delete(env.DB));
+  moneySchemaDone.set(env.DB, p);
+  return p;
+}
+
+/** Adds one to today's count. Never throws: counting must not break an unlock. */
+async function statAdd(env, ev, ref, script = "") {
+  try {
+    await ensureMoneySchema(env);
+    await env.DB.prepare(
+      `INSERT INTO stats_daily (day, ref, script, ev, n) VALUES (?, ?, ?, ?, 1)
+       ON CONFLICT(day, ref, script, ev) DO UPDATE SET n = n + 1`
+    ).bind(statDay(), cleanRef(ref) || "direct", cleanStatScript(script), ev).run();
+  } catch (e) { console.error("stat", ev, e?.message); }
+}
+
+/** For events the server sees itself (a flow starting, an unlock finishing). */
+function statServer(env, request, ev, script, ctx) {
+  if (!STAT_SERVER.test(ev)) return;
+  const job = statAdd(env, ev, readCookie(request, "lref"), script);
+  if (ctx?.waitUntil) ctx.waitUntil(job); else return job;
+}
+
+/** POST /api/ev — what the page reports (a visit, the steps screen). Text body, from sendBeacon. */
+async function handleStatEvent(request, env) {
+  if (!(await underLimit(env, "ev:" + clientIp(request), 40, 600))) return ok({ counted: false });
+  let body = {};
+  try { body = JSON.parse(await request.text()); } catch { /* ignore */ }
+  const ev = String(body.ev || "");
+  if (!STAT_EVENTS.has(ev)) return bad(400, "Unknown event.");
+  await statAdd(env, ev, body.ref, body.script);
+  return ok({ counted: true });
+}
+
+/** GET /api/admin/money?days=7 — the Money tab. */
+async function handleAdminMoney(request, env) {
+  const admin = await requireAdmin(request, env);
+  if (admin instanceof Response) return admin;
+  await ensureMoneySchema(env);
+  const days = Math.min(90, Math.max(1, Number(new URL(request.url).searchParams.get("days")) || 7));
+  const from = statDay(Date.now() - (days - 1) * 86400e3);
+  const q = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all()).results || [];
+
+  const byRef = await q(`SELECT ref, ev, SUM(n) AS n FROM stats_daily WHERE day >= ? GROUP BY ref, ev`, from);
+  const byDay = await q(`SELECT day, ev, SUM(n) AS n FROM stats_daily WHERE day >= ? GROUP BY day, ev ORDER BY day`, from);
+  const byScript = await q(
+    `SELECT d.script AS id, COALESCE(s.title, x.name, d.script) AS title, d.ev, SUM(d.n) AS n
+       FROM stats_daily d LEFT JOIN scripts s ON s.id = d.script LEFT JOIN executors x ON x.id = d.script
+      WHERE d.day >= ? AND d.script != '' GROUP BY d.script, d.ev`, from).catch(() =>
+    q(`SELECT script AS id, script AS title, ev, SUM(n) AS n FROM stats_daily WHERE day >= ? AND script != '' GROUP BY script, ev`, from));
+
+  const pivot = (rows, key) => {
+    const out = new Map();
+    for (const r of rows) {
+      const k = r[key];
+      if (!out.has(k)) out.set(k, { [key]: k, ...(r.title ? { title: r.title } : {}) });
+      out.get(k)[r.ev] = (out.get(k)[r.ev] || 0) + Number(r.n || 0);
+    }
+    return [...out.values()];
+  };
+  const totals = {};
+  for (const r of byRef) totals[r.ev] = (totals[r.ev] || 0) + Number(r.n || 0);
+
+  const now = nowSec();
+  const one = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).first()) || {};
+  const pass = {
+    active: Number((await one(`SELECT COUNT(*) AS n FROM passes WHERE until > ?`, now)).n || 0),
+    paid30: Number((await one(`SELECT COALESCE(SUM(amount), 0) AS n FROM pass_payments WHERE at > ? AND kind != 'gift'`, now - 30 * 86400)).n || 0),
+    payments30: Number((await one(`SELECT COUNT(*) AS n FROM pass_payments WHERE at > ? AND kind != 'gift'`, now - 30 * 86400)).n || 0),
+    // Paid, but no pass code came with it: the owner makes them one.
+    unmatched: await q(
+      `SELECT p.email, MAX(p.at) AS at, SUM(p.amount) AS amount FROM pass_payments p
+        WHERE p.code = '' AND p.kind != 'gift' AND NOT EXISTS (SELECT 1 FROM pass_codes c WHERE c.email = p.email)
+        GROUP BY p.email ORDER BY at DESC LIMIT 20`),
+    recent: await q(`SELECT email, name, until FROM passes ORDER BY until DESC LIMIT 20`),
+    configured: Boolean(env.KOFI_TOKEN),
+    ...(await passSettings(env)),
+  };
+  return ok({ data: { days, from, totals, refs: pivot(byRef, "ref"), daily: pivot(byDay, "day"), scripts: pivot(byScript, "id"), pass } });
+}
+
+/* ═══════════════════════════════════════════════ the ad-free pass (Ko-fi) ══ */
+//
+// $2.99 a month on Ko-fi, chosen 31 Dec 2026. With a live pass: no ads, no
+// sponsor tabs, and no unlock steps — scripts, executors and Get Key open
+// straight away.
+//
+// How a payment becomes a pass, without anyone typing an email into this site:
+//   1. /pass gives this browser a code (LUCRIT-PASS-XXXX-XXXX).
+//   2. They paste it into the message box on Ko-fi and pay.
+//   3. Ko-fi calls /api/kofi; the code in the message is matched, and the
+//      browser that asked for it gets its pass on its next check.
+// The code keeps working while the pass is live, so it turns the pass on in
+// any other browser too. Ko-fi renewals extend the pass by the email Ko-fi
+// sends. Paid without a code: it shows in the Money tab and the owner makes one.
+//
+// Set up (owner): KOFI_TOKEN in Cloudflare (Ko-fi → Settings → API →
+// Webhooks → the verification token), webhook address
+// https://lucritscripts.site/api/kofi, and the Ko-fi page link in the Money tab.
+
+const PASS_COOKIE = "lucrit_pass";
+const PASS_HINT = "lp";        // readable by the page: "skip the ads" (the server checks the real one)
+const PASS_CLAIM = "lucrit_pclaim";
+const PASS_DAYS = 31;
+const PASS_GRACE_DAYS = 3;
+const PASS_SETTINGS_KEY = "settings:pass";
+const PASS_CODE_RE = /LUCRIT-PASS-([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})/i;
+
+async function passSettings(env) {
+  const s = (await cacheGet(env, PASS_SETTINGS_KEY)) || {};
+  return { kofiUrl: /^https:\/\/ko-fi\.com\/[A-Za-z0-9_]{2,60}\/?(\?[\w=&-]*)?$/.test(s.kofiUrl || "") ? s.kofiUrl : "", price: "$2.99", per: "month", min: Number(s.min) > 0 ? Number(s.min) : 2.99 };
+}
+
+function passCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const r = new Uint32Array(8);
+  crypto.getRandomValues(r);
+  const pick = (i) => chars[r[i] % chars.length];
+  return `LUCRIT-PASS-${pick(0)}${pick(1)}${pick(2)}${pick(3)}-${pick(4)}${pick(5)}${pick(6)}${pick(7)}`;
+}
+const hintCookie = (seconds) => `${PASS_HINT}=1; Path=/; Secure; SameSite=Lax; Max-Age=${Math.max(0, seconds)}`;
+
+/** The pass this request carries, or null. */
+async function passOf(request, env) {
+  const token = readCookie(request, PASS_COOKIE);
+  if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
+  try {
+    await ensureMoneySchema(env);
+    const row = await env.DB.prepare(
+      `SELECT p.email, p.until FROM pass_tokens t JOIN passes p ON p.email = t.email WHERE t.token_hash = ?`
+    ).bind(await sha256Hex("pass:" + token)).first();
+    return row && row.until > nowSec() ? row : null;
+  } catch { return null; }
+}
+
+/** Staff or a live pass: every script, executor and key opens without the steps. */
+async function openBypass(request, env) {
+  return (await staffBypass(request, env)) || Boolean(await passOf(request, env));
+}
+
+async function mintPass(env, email) {
+  const token = randomHex(32);
+  await env.DB.prepare(`INSERT INTO pass_tokens (token_hash, email, at) VALUES (?, ?, ?)`)
+    .bind(await sha256Hex("pass:" + token), email, nowSec()).run();
+  return token;
+}
+function passHeaders(token, until) {
+  const h = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" });
+  const left = Math.max(0, until - nowSec());
+  h.append("Set-Cookie", cookieHeader(token, Math.max(left, 400 * 86400), PASS_COOKIE));
+  h.append("Set-Cookie", hintCookie(left));
+  return h;
+}
+const maskEmail = (e) => String(e || "").replace(/^(.)[^@]*(@.).*?(\.[a-z]+)?$/i, (_, a, b, c) => `${a}•••${b}•••${c || ""}`);
+
+/** GET /api/pass — is this browser's pass on? Also finishes a claim Ko-fi has paid for. */
+async function handlePassGet(request, env) {
+  await ensureMoneySchema(env);
+  const settings = await passSettings(env);
+  const live = await passOf(request, env);
+  if (live) return json(200, { ok: true, data: { active: true, until: live.until, email: maskEmail(live.email), ...settings } }, { "Set-Cookie": hintCookie(live.until - nowSec()) });
+
+  const secret = readCookie(request, PASS_CLAIM);
+  let code = "", paid = false;
+  if (secret && /^[a-f0-9]{48}$/.test(secret)) {
+    const claim = await env.DB.prepare(`SELECT code, email FROM pass_codes WHERE secret_hash = ?`).bind(await sha256Hex("claim:" + secret)).first();
+    if (claim) {
+      code = claim.code;
+      const p = claim.email ? await env.DB.prepare(`SELECT email, until FROM passes WHERE email = ?`).bind(claim.email).first() : null;
+      if (p && p.until > nowSec()) {
+        paid = true;
+        const token = await mintPass(env, p.email);
+        const h = passHeaders(token, p.until);
+        h.append("Set-Cookie", cookieHeader("", 0, PASS_CLAIM));
+        return new Response(JSON.stringify({ ok: true, data: { active: true, until: p.until, email: maskEmail(p.email), code, ...settings } }), { status: 200, headers: h });
+      }
+    }
+  }
+  // An expired pass leaves the hint behind; clear it so the ads come back.
+  return json(200, { ok: true, data: { active: false, code, paid, configured: Boolean(env.KOFI_TOKEN), ...settings } },
+    readCookie(request, PASS_HINT) ? { "Set-Cookie": hintCookie(0) } : {});
+}
+
+/** POST /api/pass/claim — a code for this browser to paste into Ko-fi. */
+async function handlePassClaim(request, env) {
+  if (!(await underLimit(env, "passclaim:" + clientIp(request), 6, 3600))) return bad(429, "Too many codes from this connection. Try again later.");
+  await ensureMoneySchema(env);
+  const old = readCookie(request, PASS_CLAIM);
+  if (old && /^[a-f0-9]{48}$/.test(old)) {
+    const row = await env.DB.prepare(`SELECT code FROM pass_codes WHERE secret_hash = ?`).bind(await sha256Hex("claim:" + old)).first();
+    if (row) return ok({ data: { code: row.code } });
+  }
+  const code = passCode(), secret = randomHex(24);
+  await env.DB.prepare(`INSERT INTO pass_codes (code, email, secret_hash, at) VALUES (?, '', ?, ?)`)
+    .bind(code, await sha256Hex("claim:" + secret), nowSec()).run();
+  await statAdd(env, "pass_claim", readCookie(request, "lref"));
+  return json(200, { ok: true, data: { code } }, { "Set-Cookie": cookieHeader(secret, 30 * 86400, PASS_CLAIM) });
+}
+
+/** POST /api/pass/redeem {code} — turn on a paid pass in this browser with its code. */
+async function handlePassRedeem(request, env) {
+  if (!(await underLimit(env, "passredeem:" + clientIp(request), 10, 3600))) return bad(429, "Too many tries. Wait an hour and try again.");
+  await ensureMoneySchema(env);
+  const { code } = await request.json().catch(() => ({}));
+  const m = PASS_CODE_RE.exec(String(code || "").trim());
+  if (!m) return bad(400, "That isn't a pass code. It looks like LUCRIT-PASS-XXXX-XXXX.");
+  const row = await env.DB.prepare(
+    `SELECT c.email, p.until FROM pass_codes c JOIN passes p ON p.email = c.email WHERE c.code = ? AND c.email != ''`
+  ).bind(`LUCRIT-PASS-${m[1].toUpperCase()}-${m[2].toUpperCase()}`).first();
+  if (!row) return bad(404, "No paid pass has that code yet. If you just paid, give it a minute.");
+  if (row.until <= nowSec()) return bad(410, "That pass has run out. Renew it on Ko-fi and it turns back on.");
+  const token = await mintPass(env, row.email);
+  await statAdd(env, "pass_redeem", readCookie(request, "lref"));
+  return new Response(JSON.stringify({ ok: true, data: { active: true, until: row.until, email: maskEmail(row.email) } }), { status: 200, headers: passHeaders(token, row.until) });
+}
+
+/** POST /api/pass/off — sign this browser out of its pass. */
+async function handlePassOff(request, env) {
+  const token = readCookie(request, PASS_COOKIE);
+  if (token && /^[a-f0-9]{64}$/.test(token)) {
+    await ensureMoneySchema(env);
+    await env.DB.prepare(`DELETE FROM pass_tokens WHERE token_hash = ?`).bind(await sha256Hex("pass:" + token)).run();
+  }
+  const h = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" });
+  h.append("Set-Cookie", cookieHeader("", 0, PASS_COOKIE));
+  h.append("Set-Cookie", hintCookie(0));
+  return new Response(JSON.stringify({ ok: true }), { status: 200, headers: h });
+}
+
+/** Adds a month (or `days`) to the pass for `email`, from today or from when it runs out, whichever is later. */
+async function extendPass(env, email, name, days) {
+  const now = nowSec();
+  const row = await env.DB.prepare(`SELECT until FROM passes WHERE email = ?`).bind(email).first();
+  const from = Math.max(now, row?.until ? row.until - PASS_GRACE_DAYS * 86400 : 0);
+  const until = from + (days + PASS_GRACE_DAYS) * 86400;
+  await env.DB.prepare(
+    `INSERT INTO passes (email, name, until, at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET until = excluded.until, name = CASE WHEN excluded.name != '' THEN excluded.name ELSE passes.name END`
+  ).bind(email, String(name || "").slice(0, 60), until, now).run();
+  return until;
+}
+
+/**
+ * POST /api/kofi — Ko-fi's webhook. Ko-fi sends a form with one field, `data`,
+ * holding JSON. The verification token proves it is Ko-fi; without the token
+ * set, nothing is accepted. Ko-fi wants a 200 back or it retries.
+ */
+async function handleKofi(request, env) {
+  if (!env.KOFI_TOKEN) return bad(503, "Ko-fi isn't set up.");
+  let data = {};
+  try {
+    const form = await request.formData();
+    data = JSON.parse(String(form.get("data") || "{}"));
+  } catch { return bad(400, "Expected Ko-fi's form."); }
+  if (!sameSecret(String(data.verification_token || ""), String(env.KOFI_TOKEN))) return bad(401, "Wrong verification token.");
+  await ensureMoneySchema(env);
+
+  const id = String(data.kofi_transaction_id || data.message_id || "").slice(0, 80);
+  const email = String(data.email || "").trim().toLowerCase().slice(0, 200);
+  if (!id || !email) return ok({ ignored: "no transaction or email" });
+  if (await env.DB.prepare(`SELECT 1 AS x FROM pass_payments WHERE id = ?`).bind(id).first()) return ok({ duplicate: true });
+
+  const amount = Number.parseFloat(data.amount) || 0;
+  const { min } = await passSettings(env);
+  const kind = data.is_subscription_payment || data.type === "Subscription" ? "membership" : String(data.type || "payment").toLowerCase().slice(0, 20);
+  const m = PASS_CODE_RE.exec(String(data.message || ""));
+  const code = m ? `LUCRIT-PASS-${m[1].toUpperCase()}-${m[2].toUpperCase()}` : "";
+
+  await env.DB.prepare(`INSERT INTO pass_payments (id, email, amount, currency, kind, code, at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .bind(id, email, amount, String(data.currency || "").slice(0, 8), kind, code, nowSec()).run();
+  // Less than the price (a small tip): thanked, recorded, no pass.
+  if (amount + 0.001 < min) return ok({ pass: false });
+
+  await extendPass(env, email, data.from_name, PASS_DAYS);
+  if (code) await env.DB.prepare(`UPDATE pass_codes SET email = ? WHERE code = ? AND (email = '' OR email = ?)`).bind(email, code, email).run();
+  await statAdd(env, "pass_paid", "kofi");
+  return ok({ pass: true });
+}
+
+/** POST /api/admin/pass {email, days?} — make a code for a buyer (paid without one), or give a pass. */
+async function handleAdminPass(request, env) {
+  const admin = await requireAdmin(request, env);
+  if (admin instanceof Response) return admin;
+  await ensureMoneySchema(env);
+  const body = await request.json().catch(() => ({}));
+  if (body.kofiUrl !== undefined) {
+    const url = String(body.kofiUrl || "").trim();
+    if (url && !/^https:\/\/ko-fi\.com\/[A-Za-z0-9_]{2,60}\/?(\?[\w=&-]*)?$/.test(url)) return bad(400, "Paste your Ko-fi page link, like https://ko-fi.com/lucritscripts");
+    await cachePut(env, PASS_SETTINGS_KEY, { ...((await cacheGet(env, PASS_SETTINGS_KEY)) || {}), kofiUrl: url }, 3650 * 86400);
+    return ok({ data: await passSettings(env) });
+  }
+  const email = String(body.email || "").trim().toLowerCase();
+  if (!/^[^@\s]{1,100}@[^@\s]{1,100}\.[a-z]{2,}$/i.test(email)) return bad(400, "Type the buyer's Ko-fi email.");
+  const days = Math.min(366, Math.max(0, Math.floor(Number(body.days) || 0)));
+  let until = (await env.DB.prepare(`SELECT until FROM passes WHERE email = ?`).bind(email).first())?.until || 0;
+  if (days) {
+    until = await extendPass(env, email, "", days);
+    await env.DB.prepare(`INSERT INTO pass_payments (id, email, amount, currency, kind, code, at) VALUES (?, ?, 0, '', 'gift', '', ?)`)
+      .bind("gift_" + randomHex(8), email, nowSec()).run();
+  }
+  if (until <= nowSec()) return bad(400, "That email has no live pass. Give it some days, or wait for the Ko-fi payment.");
+  const code = passCode();
+  await env.DB.prepare(`INSERT INTO pass_codes (code, email, secret_hash, at) VALUES (?, ?, '', ?)`).bind(code, email, nowSec()).run();
+  return ok({ data: { code, email, until } });
+}
+
+/** /pass — buy or turn on the pass. Its own small page, strict CSP, no ads. */
+function handlePassPage() {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lucrit Pass · No ads, no steps · Lucrit Scripts</title>
+<meta name="description" content="Lucrit Pass: every script, executor and key without ads or sponsor steps, for $2.99 a month.">
+<link rel="canonical" href="https://lucritscripts.site/pass"><link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/assets/css/pass.css"></head><body><main class="pass" data-pass>
+<p><a href="/">← Lucrit Scripts</a></p>
+<h1>Lucrit Pass</h1>
+<p class="pass__lead">Every script, executor and key, straight away. <b>No ads, no sponsor tabs, no unlock steps.</b></p>
+<ul class="pass__perks"><li>Get Script opens the code at once</li><li>Get Key makes your key with one press</li><li>No pop-ups, banners or sponsor tabs anywhere on the site</li><li>Supports new scripts and videos</li></ul>
+<section class="pass__box" data-state><p>Loading…</p></section>
+<details class="pass__have"><summary>Already paid? Turn it on with your code</summary>
+<form data-redeem><input name="code" placeholder="LUCRIT-PASS-XXXX-XXXX" autocomplete="off" required maxlength="40"><button type="submit">Turn on</button></form><p data-redeemmsg></p></details>
+<p class="pass__small">Paid through Ko-fi. Cancel any time on Ko-fi; the pass runs to the end of the month you paid for. Questions: ask in the Discord.</p>
+</main><script type="module" src="/assets/js/passpage.js"></script></body></html>`;
+  return new Response(html, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, must-revalidate",
+      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    },
+  });
+}
 
 /* ───────────────────────────────────────────── search engines (Oct 2026) ── */
 
@@ -7898,6 +8299,7 @@ async function handleSitemap(env) {
   const urls = [
     { loc: `${site}/`, pri: "1.0" },
     { loc: `${site}/getkey`, pri: "0.6" },
+    { loc: `${site}/pass`, pri: "0.5" },
     { loc: `${site}/executors`, pri: "0.6" },
   ];
   try {
@@ -7987,6 +8389,11 @@ export default {
       if (url.pathname === "/adframe") return handleAdFrame(url);
       if (/^\/privacy\/?$/.test(url.pathname)) return harden(handlePrivacy());
       if (/^\/terms\/?$/.test(url.pathname)) return harden(handleTerms());
+      if (/^\/pass\/?$/.test(url.pathname)) return harden(handlePassPage());
+      // Google Search Console ownership file (31 Dec 2026). Served here, not as a
+      // file, because Pages redirects *.html to the address without it.
+      if (url.pathname === "/googlef09edfb9d16c6ac5.html")
+        return new Response("google-site-verification: googlef09edfb9d16c6ac5.html", { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
       const spa = APP_ROUTES.some((re) => re.test(url.pathname));
       let raw = await env.ASSETS.fetch(spa ? new Request(new URL("/", url), request) : request);
       if (spa || url.pathname === "/" || url.pathname === "/index.html") raw = await seoShell(raw, url, env);
