@@ -1,0 +1,28 @@
+/* /tt, /links — every place to go, for TikTok bios (Jan 2027). No scripts on this page. */
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; color: #e6ecf7; font: 17px/1.5 Inter, system-ui, sans-serif;
+  background: radial-gradient(900px 500px at 50% -10%, #3b1a6b 0%, #0b0716 55%, #05040b 100%); }
+.links { max-width: 480px; margin: 0 auto; padding: 36px 18px 56px; text-align: center; }
+.links__logo { width: 96px; height: 96px; border-radius: 50%; border: 3px solid #a855f7; box-shadow: 0 0 40px rgba(168,85,247,.45); }
+.links h1 { margin: 12px 0 2px; font-size: 1.9rem; letter-spacing: -.01em; }
+.links__lead { margin: 0 0 22px; color: #b9c3d8; }
+.links__list { display: grid; gap: 12px; }
+.lk { display: grid; grid-template-columns: 44px 1fr 18px; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 16px;
+  text-align: left; text-decoration: none; color: inherit; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12);
+  transition: transform .12s ease, background .12s ease; }
+.lk:hover, .lk:focus-visible { transform: translateY(-2px); background: rgba(255,255,255,.1); }
+.lk:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.lk__icon { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 1.3rem; background: rgba(255,255,255,.08); }
+.lk__text b { display: block; font-size: 1.05rem; }
+.lk__text small { display: block; color: #aab4c8; font-size: .86rem; }
+.lk__go { font-size: 1.6rem; color: #8b95ab; }
+.lk--site { background: linear-gradient(90deg, #7c3aed, #a855f7); border-color: transparent; }
+.lk--site .lk__text small, .lk--site .lk__go { color: #ede4ff; }
+.lk--yt .lk__icon { background: #ff0033; color: #fff; }
+.lk--video .lk__icon { background: rgba(255,0,51,.2); }
+.lk--discord .lk__icon { background: #5865f2; }
+.lk--pass { border-color: rgba(255,216,77,.45); }
+.lk--pass .lk__icon { background: linear-gradient(135deg, #ffd84d, #ff9f1c); }
+.links__small { margin-top: 26px; color: #6f7890; font-size: .85rem; }
+@media (prefers-reduced-motion: reduce) { .lk { transition: none; } }
