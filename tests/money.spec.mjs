@@ -111,18 +111,25 @@ r = await call("POST", "/api/admin/pass", { kofiUrl: "https://ko-fi.com/lucritsc
 check("only staff can set it", r.status === 423);
 r = await call("POST", "/api/admin/pass", { kofiUrl: "https://ko-fi.com/lucritscripts" }, staff);
 check("the Ko-fi link is saved", r.json?.data?.kofiUrl === "https://ko-fi.com/lucritscripts", JSON.stringify(r.json));
+r = await call("GET", "/api/pass");
+check("the page gets the membership tab link (Join is right there)", r.json?.data?.joinUrl === "https://ko-fi.com/lucritscripts/tiers", JSON.stringify(r.json?.data));
 
 console.log("\nBuying: code → Ko-fi → pass");
 const buyerIp = "198.51.100.230";
 r = await call("POST", "/api/pass/claim", {}, null, { ip: buyerIp });
+check("a code needs the email they'll pay with", r.status === 400 && /email/i.test(r.json?.error || ""), JSON.stringify(r.json));
+r = await call("POST", "/api/pass/claim", { email: "not an email" }, null, { ip: buyerIp });
+check("…a real-looking one", r.status === 400);
+r = await call("POST", "/api/pass/claim", { email: "  Kid@Example.com " }, null, { ip: buyerIp });
 const code = r.json?.data?.code;
+check("…and the page is told which email it's watching, masked", r.json?.data?.watch === "k•••@e•••.com", JSON.stringify(r.json));
 const claimCookie = r.cookie;
 check("a code for this browser", /^LUCRIT-PASS-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(code || ""), code);
 check("…tied to it by an httpOnly cookie", r.set.some((c) => /^lucrit_pclaim=[a-f0-9]{48};.*HttpOnly/.test(c)), r.set.join(" | "));
-r = await call("POST", "/api/pass/claim", {}, claimCookie, { ip: buyerIp });
+r = await call("POST", "/api/pass/claim", { email: "kid@example.com" }, claimCookie, { ip: buyerIp });
 check("asking again gives the same code", r.json?.data?.code === code);
 r = await call("GET", "/api/pass", null, claimCookie);
-check("not on before paying", r.json?.data?.active === false && r.json.data.code === code);
+check("not on before paying", r.json?.data?.active === false && r.json.data.code === code && r.json.data.watch === "k•••@e•••.com");
 
 r = await kofi({ verification_token: "wrong", kofi_transaction_id: "t1", email: "kid@example.com", amount: "1.99", type: "Subscription", message: code });
 check("Ko-fi with the wrong token is refused", r.status === 401);
@@ -143,6 +150,32 @@ check("the browser that asked gets it on its next check", r.json?.data?.active =
 const passCookie = r.set.find((c) => c.startsWith("lucrit_pass="))?.split(";")[0];
 check("…an httpOnly pass cookie, and the page hint lp=1", r.set.some((c) => /^lucrit_pass=[a-f0-9]{64};.*HttpOnly/.test(c)) && r.set.some((c) => /^lp=1;/.test(c) && !/HttpOnly/.test(c)), r.set.join(" | "));
 check("…and the claim cookie is cleared", r.set.some((c) => /^lucrit_pclaim=;/.test(c)));
+
+console.log("\nKo-fi's membership checkout has no message box: matched by email");
+r = await call("POST", "/api/pass/claim", { email: "typo@exmaple.com" }, null, { ip: "198.51.100.231" });
+const nmCookie = r.cookie, nmCode = r.json?.data?.code;
+r = await call("POST", "/api/pass/claim", { email: "NoMsg@Example.com" }, nmCookie, { ip: "198.51.100.231" });
+check("Change email keeps the code and watches the new email", r.json?.data?.code === nmCode && r.json.data.watch === "n•••@e•••.com", JSON.stringify(r.json));
+r = await call("POST", "/api/pass/claim", { email: "someone.else@example.com" }, null, { ip: "198.51.100.232" });
+const otherCookie = r.cookie;
+r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t5", email: "nomsg@example.com", amount: "1.99", type: "Subscription",
+  is_subscription_payment: true, is_first_subscription_payment: true, from_name: "No Msg", message: null });
+check("a payment with no message still turns a pass on", r.json?.pass === true, JSON.stringify(r.json));
+r = await call("GET", "/api/pass", null, nmCookie);
+check("…in the browser that's waiting for that email", r.json?.data?.active === true && r.json.data.email === "n•••@e•••.com", JSON.stringify(r.json));
+r = await call("GET", "/api/pass", null, otherCookie);
+check("…and not in a browser waiting for another email", r.json?.data?.active === false);
+r = await call("POST", "/api/pass/redeem", { code: nmCode });
+check("…its code works on other devices too", r.json?.data?.active === true);
+r = await call("POST", "/api/pass/claim", { email: "late@example.com" }, null, { ip: "198.51.100.233" });
+const lateCookie = r.cookie;
+env.DB._raw.prepare(`UPDATE pass_codes SET at = ? WHERE want_email = 'late@example.com'`).run(Math.floor(Date.now() / 1000) - 4 * 86400);
+await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t6", email: "late@example.com", amount: "1.99", type: "Subscription", is_subscription_payment: true });
+r = await call("GET", "/api/pass", null, lateCookie);
+check("a code left waiting more than 3 days isn't matched (they redeem by code instead)", r.json?.data?.active === false);
+r = await call("GET", "/api/admin/money", null, staff);
+check("…so the owner sees it under 'paid without a code'; matched-by-email payments don't show there",
+  r.json?.data?.pass?.unmatched?.some((u) => u.email === "late@example.com") && !r.json.data.pass.unmatched.some((u) => u.email === "nomsg@example.com"), JSON.stringify(r.json?.data?.pass?.unmatched));
 
 console.log("\nWhat the pass opens");
 r = await call("GET", `/api/scripts/${id}/code`, null, null, { ip: "198.51.100.240" });
@@ -183,7 +216,7 @@ console.log("\nPaid without a code; giveaways");
 await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t3", email: "nocode@example.com", amount: "1.99", type: "Subscription", from_name: "Nocode" });
 r = await call("GET", "/api/admin/money", null, staff);
 check("shows under 'paid without a code'", r.json?.data?.pass?.unmatched?.some((u) => u.email === "nocode@example.com"), JSON.stringify(r.json?.data?.pass?.unmatched));
-check("…pass totals count real payments", r.json.data.pass.active === 1 && Math.abs(r.json.data.pass.paid30 - (1 + 1.99 * 3)) < 0.01, JSON.stringify(r.json.data.pass));
+check("…pass totals count real payments", r.json.data.pass.active === 3 && Math.abs(r.json.data.pass.paid30 - (1 + 1.99 * 5)) < 0.01, JSON.stringify(r.json.data.pass));
 r = await call("POST", "/api/admin/pass", { email: "nocode@example.com", days: 0 }, staff);
 const made = r.json?.data?.code;
 check("the owner makes them a code", /^LUCRIT-PASS-/.test(made || ""), JSON.stringify(r.json));
@@ -196,7 +229,7 @@ check("no code for an email that never paid", r.status === 400);
 r = await call("POST", "/api/admin/pass", { email: "winner@example.com", days: 7 }, staff);
 check("a giveaway: 7 free days and a code", /^LUCRIT-PASS-/.test(r.json?.data?.code || ""));
 r = await call("GET", "/api/admin/money", null, staff);
-check("…gifts don't count as money", Math.abs(r.json.data.pass.paid30 - (1 + 1.99 * 3)) < 0.01 && r.json.data.pass.active === 2, JSON.stringify(r.json.data.pass));
+check("…gifts don't count as money", Math.abs(r.json.data.pass.paid30 - (1 + 1.99 * 5)) < 0.01 && r.json.data.pass.active === 4, JSON.stringify(r.json.data.pass));
 r = await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t9", email: "", amount: "1.99" });
 check("a Ko-fi message without an email is ignored, not an error", r.status === 200 && r.json?.ignored);
 const offEnv = { ...env, KOFI_TOKEN: "" };
@@ -263,18 +296,38 @@ await passBtn?.click();
 await page.waitForURL(/\/pass$/, { timeout: 8000 }).catch(() => {});
 check("…and it opens /pass", new URL(page.url()).pathname === "/pass", page.url());
 await page.goto(AT + "/pass", { waitUntil: "domcontentloaded" });
-await page.waitForSelector("[data-claim]", { timeout: 8000 }).catch(() => {});
-check("/pass shows the price and Get my code", /\$1\.99/.test(await page.textContent("[data-state]")) && Boolean(await page.$("[data-claim]")));
+await page.waitForSelector("[data-claimform]", { timeout: 8000 }).catch(() => {});
+check("/pass shows the price and step 1: the email to pay with", /\$1\.99/.test(await page.textContent(".pass__head")) && Boolean(await page.$("[data-claimform] input[type=email]"))
+  && /Type the email you'll pay with/.test(await page.textContent("[data-state]")));
+check("…steps 2 and 3 are shown but not ready yet", (await page.$$eval(".step", (els) => els.map((e) => e.className))).join("|") === "step step--now|step step--next|step step--next"
+  && Boolean(await page.$("a[data-kofi].is-off")));
+const helpText = await page.textContent(".pass__help");
+check("help: not on, other devices, cancel, email", /isn't on/.test(helpText) && /another browser/.test(helpText) && /cancel/i.test(helpText) && /email used for/.test(helpText));
+check("…with the real cancel links (Ko-fi account, PayPal automatic payments)", Boolean(await page.$('.pass__help a[href="https://ko-fi.com/account/"]')) && Boolean(await page.$('.pass__help a[href="https://www.paypal.com/myaccount/autopay/"]')));
 const csp = (await (await realFetch(AT + "/pass")).headers.get("content-security-policy")) || "";
 check("/pass has a strict CSP (no inline scripts)", /script-src 'self';/.test(csp) && !/unsafe/.test(csp), csp);
-await page.click("[data-claim]");
-await page.waitForSelector("[data-state] code", { timeout: 8000 }).catch(() => {});
-const shown = (await page.textContent("[data-state] code").catch(() => "")) || "";
-check("Get my code shows a code and the Ko-fi button", /^LUCRIT-PASS-/.test(shown) && Boolean(await page.$('a[data-kofi][href="https://ko-fi.com/lucritscripts"]')), shown);
+await page.click("[data-claimform] button");
+await page.waitForSelector("[data-state] code", { timeout: 4000 }).catch(() => {});
+check("an empty email isn't sent", !(await page.$("[data-state] code")));
 const email = "pagebuyer@example.com";
-await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t10", email, amount: "1.99", type: "Subscription", message: shown });
+await page.fill("[data-claimform] input", email);
+await page.click("[data-claimform] button");
+await page.waitForSelector("[data-state] .pass__code code", { timeout: 8000 }).catch(() => {});
+const shown = (await page.textContent("[data-state] .pass__code code").catch(() => "")) || "";
+check("Get my code shows the code and opens the Ko-fi step, linking straight to Join", /^LUCRIT-PASS-/.test(shown)
+  && Boolean(await page.$('a[data-kofi][href="https://ko-fi.com/lucritscripts/tiers"]:not(.is-off)')), shown);
+check("…step 1 done, step 2 now, step 3 waiting", (await page.$$eval(".step", (els) => els.map((e) => e.className))).join("|") === "step step--done|step step--now|step step--wait"
+  && /Watching for a payment from p•••@e•••\.com/.test(await page.textContent("[data-state]")));
+await page.click("[data-change]");
+check("Change email opens the email box again", Boolean(await page.$("[data-claimform] input")));
+await page.fill("[data-claimform] input", email);
+await page.click("[data-claimform] button");
+await page.waitForSelector("[data-state] .pass__code code", { timeout: 8000 }).catch(() => {});
+check("…and keeps the same code", (await page.textContent("[data-state] .pass__code code").catch(() => "")) === shown);
+await kofi({ verification_token: "kofi-secret-123", kofi_transaction_id: "t10", email: "PageBuyer@example.com", amount: "1.99", type: "Subscription", message: null });
 await page.waitForSelector(".pass__ok", { timeout: 12000 }).catch(() => {});
-check("after paying, the open page turns the pass on by itself", /Lucrit Pass is on/.test(await page.textContent("[data-state]")));
+check("after paying (no message), the open page turns the pass on by itself", /You're all set\. Lucrit Pass is on/.test(await page.textContent("[data-state]")));
+check("…with links to the scripts, Get Key and executors", Boolean(await page.$('.pass__go a[href="/"]')) && Boolean(await page.$('.pass__go a[href="/getkey"]')) && Boolean(await page.$('.pass__go a[href="/executors"]')));
 check("…and this browser now has the hint", (await ctx.cookies()).some((c) => c.name === "lp" && c.value === "1"));
 
 await ctx.route("https://www.gstatic.com/firebasejs/**/firebase-app.js", (x) => x.fulfill({ contentType: "text/javascript",
