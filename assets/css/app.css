@@ -1242,6 +1242,9 @@ html.no-webgl .panel { background: rgba(10, 15, 26, 0.86); }
 .gate h3 { font-size: 1.4rem; }
 .gate p { margin-top: 9px; color: var(--ink-2); max-width: 44ch; margin-inline: auto; }
 .gate__actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 22px; }
+/* Lucrit Pass (Jan 2027): the gold way past the steps, under the sponsor buttons. */
+.btn--pass { background: linear-gradient(135deg, #ffd84d, #ff9f1c); color: #1a1200; box-shadow: 0 8px 26px rgba(255, 176, 32, 0.28); text-decoration: none; }
+.btn--pass:hover { filter: brightness(1.06); }
 .gate__note { font-size: 0.8rem; color: var(--ink-3); margin-top: 14px; }
 
 /* =====================================================================
