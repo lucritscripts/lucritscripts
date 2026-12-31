@@ -177,6 +177,22 @@ r = await call("GET", "/api/admin/money", null, staff);
 check("…so the owner sees it under 'paid without a code'; matched-by-email payments don't show there",
   r.json?.data?.pass?.unmatched?.some((u) => u.email === "late@example.com") && !r.json.data.pass.unmatched.some((u) => u.email === "nomsg@example.com"), JSON.stringify(r.json?.data?.pass?.unmatched));
 
+console.log("\nThe TikTok link page (/tt)");
+r = await call("GET", "/tt");
+check("/tt answers with the link page", r.status === 200 && /<h1>Lucrit Scripts<\/h1>/.test(r.text));
+check("…scripts link tagged as TikTok", r.text.includes('href="/?ref=tiktok"') && r.text.includes('href="/pass?ref=tiktok"'));
+check("…the YouTube channel, asking to subscribe", r.text.includes('href="https://www.youtube.com/@LucritScripts?sub_confirmation=1"'));
+check("…and the newest video", /href="https:\/\/www\.youtube\.com\/watch\?v=[\w-]+"/.test(r.text));
+check("…tags the visitor as TikTok for 30 days (lref)", r.set.some((c) => /^lref=tiktok;.*Max-Age=2592000/.test(c)), r.set.join(" | "));
+r = await call("GET", "/tt");
+check("…no scripts allowed on it", /script-src 'none'/.test(r.set ? (await worker.fetch(new Request("https://lucrit.test/tt"), env, { waitUntil() {} })).headers.get("content-security-policy") : ""));
+r = await call("GET", "/TikTok/");
+check("/tiktok works too", r.status === 200 && r.text.includes("/?ref=tiktok"));
+r = await call("GET", "/links?ref=insta");
+check("/links?ref=insta tags that source instead", r.text.includes('href="/?ref=insta"') && r.set.some((c) => /^lref=insta;/.test(c)));
+r = await call("GET", "/links?ref=<x>");
+check("…a junk ref falls back to links", r.text.includes('href="/?ref=links"') && !r.text.includes("<x>"));
+
 console.log("\nWhat the pass opens");
 r = await call("GET", `/api/scripts/${id}/code`, null, null, { ip: "198.51.100.240" });
 check("without it, the code is locked", r.status === 403);

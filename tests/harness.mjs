@@ -58,7 +58,7 @@ export async function serve(worker, env, port) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "https://lucrit.test");
     // /pass is drawn by the Worker itself (Lucrit Pass, Dec 2026).
-    if (url.pathname.startsWith("/api/") || /^\/pass\/?$/.test(url.pathname)) {
+    if (url.pathname.startsWith("/api/") || /^\/(pass|tt|links|tiktok)\/?$/i.test(url.pathname)) {
       const chunks = [];
       for await (const c of req) chunks.push(c);
       const body = chunks.length ? Buffer.concat(chunks) : undefined;
