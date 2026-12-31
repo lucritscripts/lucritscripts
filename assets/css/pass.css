@@ -1,0 +1,34 @@
+/* /pass — Lucrit Pass (Dec 2026). Its own small page: strict CSP, no ads. */
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: radial-gradient(1200px 600px at 50% -10%, #1a2a5a 0%, #060912 60%); color: #dfe7f5;
+  font: 17px/1.6 Inter, system-ui, sans-serif; min-height: 100vh; }
+a { color: #6db3ff; }
+.pass { max-width: 640px; margin: 0 auto; padding: 36px 20px 80px; }
+.pass h1 { font-size: 2.4rem; margin: .3em 0 .1em; letter-spacing: -.02em;
+  background: linear-gradient(90deg, #ffd84d, #ff9f1c); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.pass__lead { font-size: 1.15rem; margin: 0 0 18px; }
+.pass__perks { list-style: none; padding: 0; margin: 0 0 22px; display: grid; gap: 8px; }
+.pass__perks li { padding: 10px 14px; border-radius: 12px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }
+.pass__perks li::before { content: "✓"; color: #4ade80; font-weight: 700; margin-right: 10px; }
+.pass__box { padding: 20px; border-radius: 18px; background: rgba(12,18,36,.9); border: 1px solid rgba(255,216,77,.35);
+  box-shadow: 0 10px 40px rgba(0,0,0,.4); margin-bottom: 18px; }
+.pass__price { font-size: 2rem; font-weight: 800; margin: 0; }
+.pass__price small { font-size: 1rem; font-weight: 500; color: #93a1ba; }
+.pass__steps { margin: 14px 0; padding-left: 22px; }
+.pass__steps li { margin: 8px 0; }
+.pass__code { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.pass__code code { font: 700 1.15rem/1 ui-monospace, Consolas, monospace; padding: 10px 12px; border-radius: 10px;
+  background: #0b1326; border: 1px dashed #ffd84d; color: #ffd84d; letter-spacing: .04em; user-select: all; }
+button, .pass__btn { display: inline-block; font: 600 1rem Inter, system-ui, sans-serif; border: 0; border-radius: 12px; padding: 12px 18px;
+  cursor: pointer; text-decoration: none; color: #1a1200; background: linear-gradient(90deg, #ffd84d, #ff9f1c); }
+button.ghost { background: rgba(255,255,255,.08); color: #dfe7f5; }
+button:disabled { opacity: .6; cursor: default; }
+.pass__ok { color: #4ade80; font-weight: 700; }
+.pass__muted, .pass__small { color: #93a1ba; font-size: .92rem; }
+.pass__have { margin: 12px 0 18px; }
+.pass__have summary { cursor: pointer; color: #6db3ff; }
+.pass__have form { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.pass__have input { flex: 1 1 240px; font: 600 1rem ui-monospace, Consolas, monospace; padding: 11px 12px; border-radius: 10px;
+  border: 1px solid rgba(255,255,255,.18); background: #0b1326; color: #fff; text-transform: uppercase; }
+.pass__warn { color: #fbbf24; }
