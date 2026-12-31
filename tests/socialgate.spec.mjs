@@ -182,7 +182,56 @@ async function visitor() {
     await Promise.all([page.waitForURL(/loot-link\.com/, { timeout: 8000 }).catch(() => {}), page.locator('#unlock [data-ufl="go"]').click()]);
     check("the same unlock doesn't ask again", (await page.locator("[data-socialgate]").count()) === 0 && /loot-link\.com/.test(page.url()), page.url());
   } else check("the same unlock doesn't ask again", false, "no step button");
+  // Remembered (Jan 2027): this browser did all four, so the next unlock goes straight on.
+  await page.goto(`${AT}/`);
+  const memo = await page.evaluate(() => JSON.parse(localStorage.getItem("lucrit:steps") || "{}"));
+  check("finished steps are remembered in this browser", ["discord:", "subscribe:", "like:", "watch:abcDEF12345"].every((k) => Object.keys(memo).some((m) => m.startsWith(k))), JSON.stringify(memo));
+  await page.evaluate(() => { localStorage.removeItem("lucrit:flow"); sessionStorage.clear(); });
+  await page.goto(`${AT}/unlock/lootlabs?s=${id}`);
+  await page.locator('#unlock [data-ufl="go"]').waitFor();
+  await page.waitForTimeout(400);
+  await Promise.all([page.waitForURL(/loot-link\.com/, { timeout: 8000 }).catch(() => {}), page.locator('#unlock [data-ufl="go"]').click()]);
+  check("a new unlock after doing all four: no steps, straight to LootLabs", (await page.locator("[data-socialgate]").count()) === 0 && /loot-link\.com/.test(page.url()), page.url());
+
+  // A new video: Like and Watch come back, Discord and Subscribe don't.
+  await call("POST", "/api/admin/social", { youtubeChannel: "https://www.youtube.com/@LucritScripts", youtubeVideo: "https://www.youtube.com/watch?v=NEWvid98765", on: true }, staff);
+  {
+    const v2 = await visitor();
+    await v2.page.addInitScript((m) => { if (!localStorage.getItem("lucrit:steps")) localStorage.setItem("lucrit:steps", m); }, JSON.stringify(memo));
+    await v2.page.goto(`${AT}/unlock/lootlabs?s=${id}`);
+    await v2.page.locator('#unlock [data-ufl="go"]').waitFor();
+    await v2.page.locator('#unlock [data-ufl="go"]').click();
+    const g2 = v2.page.locator("[data-socialgate]");
+    await g2.locator("[data-task]").first().waitFor({ timeout: 5000 }).catch(() => {});
+    const left = await g2.locator("[data-task]").evaluateAll((ns) => ns.map((n) => n.dataset.task).join(","));
+    check("a new video: only Like and Watch are asked", left === "like,watch", left);
+    check("…and it says why", /Only 2 steps left: you did the others last time/.test(await g2.innerText()));
+    await v2.ctx.close();
+  }
+  await call("POST", "/api/admin/social", { youtubeChannel: "https://www.youtube.com/@LucritScripts", youtubeVideo: "https://www.youtube.com/watch?v=abcDEF12345", on: true }, staff);
   check("no page errors", errors.length === 0, errors.join(" | "));
+  await ctx.close();
+}
+
+{
+  // Quitting halfway keeps what was done.
+  const { ctx, page } = await visitor();
+  await page.goto(`${AT}/unlock/lootlabs?s=${id}`);
+  await page.locator('#unlock [data-ufl="go"]').waitFor();
+  await page.locator('#unlock [data-ufl="go"]').click();
+  const g = page.locator("[data-socialgate]");
+  await g.locator("[data-task]").first().waitFor();
+  await g.locator('[data-socialtask="discord"]').click();
+  const t0 = Date.now();
+  while (Date.now() - t0 < 4000 && (await g.locator('[data-socialtask="discord"]').textContent()) !== "Done ✓") await page.waitForTimeout(100);
+  await g.locator("[data-socialcancel]").click();
+  await page.evaluate(() => { localStorage.removeItem("lucrit:flow"); sessionStorage.clear(); });
+  await page.goto(`${AT}/unlock/lootlabs?s=${id}`);
+  await page.locator('#unlock [data-ufl="go"]').waitFor();
+  await page.locator('#unlock [data-ufl="go"]').click();
+  await g.locator("[data-task]").first().waitFor({ timeout: 5000 }).catch(() => {});
+  const rest = await g.locator("[data-task]").evaluateAll((ns) => ns.map((n) => n.dataset.task).join(","));
+  check("quit after Discord: next time only the other three", rest === "subscribe,like,watch", rest);
   await ctx.close();
 }
 
