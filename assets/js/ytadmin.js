@@ -151,7 +151,7 @@ export function createYtPanel({ get, send, onLocked }) {
   // What Claude last said it was doing, and how long ago, so old news looks old.
   const doing = (s) => [s.step, s.at ? `updated ${ago(s.at)}` : ""].filter(Boolean).join(" · ");
   const updates = () => `<div class="yt__svc yt__updates"><div><b>Live updates from Claude</b> <span class="yt__pill" data-tone="${helper ? "good" : "dim"}">${helper ? "On" : "Off"}</span>
-      <p class="muted">${helper ? "Claude can come in and post each step from this Chrome until you turn this off. It can't delete anything or change settings, and it only posts videos you set to post without asking." : "Turn this on in the Chrome that Claude uses. It then posts each step here and fills in the text. It stays on until you turn it off, even after the passcode locks. It can't delete anything or change settings, and it only posts videos you set to post without asking."}</p></div>
+      <p class="muted">${helper ? "Claude can come in and post each step from this Chrome until you turn this off. It can set a project to post without asking, so it can publish for you. It can't delete anything, or change settings or script code." : "Turn this on in the Chrome that Claude uses. It then posts each step here and fills in the text. It stays on until you turn it off, even after the passcode locks. It can set a project to post without asking, so it can publish for you. It can't delete anything, or change settings or script code."}</p></div>
       <button class="btn ${helper ? "btn--ghost" : "btn--primary"} btn--sm" data-ythelper="${helper ? 0 : 1}">${helper ? "Turn off" : "Turn on"}</button></div>`;
 
   function history() {

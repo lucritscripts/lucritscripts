@@ -289,7 +289,10 @@ console.log("\nPicked ahead: no approvals");
   const q0 = (await make({ auto: true, video: "public", shorts: 30, idea: "Snow and gold" })).data, Q = `${Y}/projects/${q0.id}`; let q = q0;
   const qst = (id) => q.stages.find((s) => s.id === id), see = async (r) => { if (r?.data?.stages) q = r.data; return r; }, qfill = async (f) => see(await hi(Q, { rev: q.rev, ...f }));
   check("the plan is kept, and the next form starts from it", q.plan.auto && q.plan.video === "public" && q.plan.idea === "Snow and gold" && (await call("GET", Y + "/projects")).data.lastPlan.shorts === 30);
-  check("only the owner can change it", (await hi(Q, { rev: q.rev, plan: { auto: true, video: "private" } })).status === 423);
+  check("a stranger can't change the plan", (await call("POST", Q, { rev: q.rev, plan: { auto: true, video: "private" } }, "")).status === 423);
+  const swapped = await hi(Q, { rev: q.rev, plan: { ...q.plan, shorts: 60 } }); check("the update pass can change it", swapped.ok && swapped.data.plan.shorts === 60, swapped.error);
+  const back = await hi(Q, { rev: swapped.data.rev, plan: q.plan }); if (back.ok) q = back.data;
+  check("…but still not the script or a delete", (await hi(Q, { rev: q.rev, script_code: "x" })).status === 423 && (await call("DELETE", Q, undefined, "")).status === 423);
   await hi(Q + "/files", { kind: "gameplay", location: "C:\\a.mp4" }); check("Claude can start it", (await see(await hi(Q + "/run", { action: "start" }))).ok && q.running);
   await see(await hi(Q, undefined, "GET")); await qfill({ features: "Auto Farm", analysis: "0:05 farming.", web_descr: WEB.replace("DJ HUB", "Ahead Hub") });
   const f = (await hi(Q + "/files", { kind: "thumbnail", name: "t.jpg", mime: "image/jpeg", size: jpg.length })).data; { const r = await fetchChunk(f.fileId); if (!r.ok) console.log("chunk", JSON.stringify(r).slice(0, 300)); }

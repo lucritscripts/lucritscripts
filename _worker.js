@@ -6213,7 +6213,8 @@ const YT_LEASE = 300;                             // seconds a running stage is 
 const YT_VISIBILITY = ["private", "unlisted", "public"];
 /* The posting plan: what he picks before a video is started. With `auto` it is
  * his approval, given ahead: the thumbnail and the finished video then go out as
- * picked, with no buttons to press. Only the owner can set or change it. */
+ * picked, with no buttons to press. The owner sets it, or Claude for him through
+ * the update pass he turned on. */
 const YT_POST = { public: "Public right away", premiere: "Premiere", schedule: "Public at a set time", unlisted: "Unlisted", private: "Private" };
 const YT_GAPS = [0, 15, 30, 60, 180, 1440, -1];   // minutes between the Shorts; -1 keeps them private
 const ytPlan = (row) => ytJson(row?.plan);
@@ -6300,8 +6301,8 @@ async function ytStaff(request, env, { editor = false } = {}) {
 /**
  * The update pass: the owner turns it on in the Studio, behind the passcode, and
  * until it is turned off (a year at most) this browser may report progress and fill in project text and
- * files. It can't approve, delete, or touch settings, scripts or accounts, and
- * nothing it does is published unless he picked that ahead (the posting plan). It may say which YouTube video a project became. One pass at a time; turning it off ends it at once.
+ * files, and set the posting plan, so it can publish a project without him. It
+ * can't delete, or touch settings, scripts or accounts. It may say which YouTube video a project became. One pass at a time; turning it off ends it at once.
  */
 const YT_HELPER = "__Host-lucrit-studio", YT_HELPER_HOURS = 24 * 365;   // was 12 hours; he asked for a way in that doesn't need him. The passcode keeps its own 30 minutes
 async function ytHelper(request, env) {
@@ -6530,8 +6531,8 @@ async function handleYtProject(request, env, { id }) {
     return bad(409, "This project changed since you opened it. Reload it, then make your edit again.");
   // The script itself is the owner's alone to change.
   if (body.script_code !== undefined) { const only = await ytStaff(request, env); if (only) return only; }
+  // The update pass may set the plan too (the owner's wish, 31 Dec 2026: no passcode, no buttons to press).
   if (body.plan !== undefined) {
-    const only = await ytStaff(request, env); if (only) return only;
     if (row.youtube_url) return bad(400, "This video is on YouTube, so its plan is final.");
     const { plan, error } = ytPlanClean(body.plan);
     if (error) return bad(400, error);
