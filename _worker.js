@@ -7679,6 +7679,9 @@ function ensureMoneySchema(env) {
       `CREATE TABLE IF NOT EXISTS pass_tokens (
          token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, at INTEGER NOT NULL)`,
     ]) await env.DB.prepare(sql).run();
+    // Jan 2027: the email the buyer says they'll pay with. Ko-fi's membership
+    // checkout has no message box, so the payment is matched by this email.
+    try { await env.DB.prepare(`ALTER TABLE pass_codes ADD COLUMN want_email TEXT NOT NULL DEFAULT ''`).run(); } catch { /* already there */ }
   })();
   p.catch(() => moneySchemaDone.delete(env.DB));
   moneySchemaDone.set(env.DB, p);
@@ -7790,8 +7793,12 @@ const PASS_CODE_RE = /LUCRIT-PASS-([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})/i;
 
 async function passSettings(env) {
   const s = (await cacheGet(env, PASS_SETTINGS_KEY)) || {};
-  return { kofiUrl: /^https:\/\/ko-fi\.com\/[A-Za-z0-9_]{2,60}\/?(\?[\w=&-]*)?$/.test(s.kofiUrl || "") ? s.kofiUrl : "", price: "$1.99", per: "month", min: Number(s.min) > 0 ? Number(s.min) : 1.99 };
+  const kofiUrl = /^https:\/\/ko-fi\.com\/[A-Za-z0-9_]{2,60}\/?(\?[\w=&-]*)?$/.test(s.kofiUrl || "") ? s.kofiUrl : "";
+  // The membership tab of the page: the Join button is right there.
+  const joinUrl = kofiUrl ? kofiUrl.replace(/^(https:\/\/ko-fi\.com\/[A-Za-z0-9_]+).*/, "$1") + "/tiers" : "";
+  return { kofiUrl, joinUrl, price: "$1.99", per: "month", min: Number(s.min) > 0 ? Number(s.min) : 1.99 };
 }
+const PASS_EMAIL_RE = /^[^@\s]{1,100}@[^@\s]{1,100}\.[a-z]{2,}$/i;
 
 function passCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -7843,11 +7850,12 @@ async function handlePassGet(request, env) {
   if (live) return json(200, { ok: true, data: { active: true, until: live.until, email: maskEmail(live.email), ...settings } }, { "Set-Cookie": hintCookie(live.until - nowSec()) });
 
   const secret = readCookie(request, PASS_CLAIM);
-  let code = "", paid = false;
+  let code = "", paid = false, watch = "";
   if (secret && /^[a-f0-9]{48}$/.test(secret)) {
-    const claim = await env.DB.prepare(`SELECT code, email FROM pass_codes WHERE secret_hash = ?`).bind(await sha256Hex("claim:" + secret)).first();
+    const claim = await env.DB.prepare(`SELECT code, email, want_email FROM pass_codes WHERE secret_hash = ?`).bind(await sha256Hex("claim:" + secret)).first();
     if (claim) {
       code = claim.code;
+      watch = maskEmail(claim.want_email);
       const p = claim.email ? await env.DB.prepare(`SELECT email, until FROM passes WHERE email = ?`).bind(claim.email).first() : null;
       if (p && p.until > nowSec()) {
         paid = true;
@@ -7859,24 +7867,35 @@ async function handlePassGet(request, env) {
     }
   }
   // An expired pass leaves the hint behind; clear it so the ads come back.
-  return json(200, { ok: true, data: { active: false, code, paid, configured: Boolean(env.KOFI_TOKEN), ...settings } },
+  return json(200, { ok: true, data: { active: false, code, watch, paid, configured: Boolean(env.KOFI_TOKEN), ...settings } },
     readCookie(request, PASS_HINT) ? { "Set-Cookie": hintCookie(0) } : {});
 }
 
-/** POST /api/pass/claim — a code for this browser to paste into Ko-fi. */
+/**
+ * POST /api/pass/claim {email} — this browser's code, waiting for a Ko-fi
+ * payment from `email` (the one they'll pay with). Sending it again with a
+ * different email changes the email and keeps the code.
+ */
 async function handlePassClaim(request, env) {
-  if (!(await underLimit(env, "passclaim:" + clientIp(request), 6, 3600))) return bad(429, "Too many codes from this connection. Try again later.");
+  if (!(await underLimit(env, "passclaim:" + clientIp(request), 12, 3600))) return bad(429, "Too many tries from this connection. Try again later.");
   await ensureMoneySchema(env);
+  const body = await request.json().catch(() => ({}));
+  const email = String(body.email || "").trim().toLowerCase();
+  if (!PASS_EMAIL_RE.test(email) || email.length > 200) return bad(400, "Type the email you'll pay with on Ko-fi (your PayPal or Ko-fi email).");
   const old = readCookie(request, PASS_CLAIM);
   if (old && /^[a-f0-9]{48}$/.test(old)) {
-    const row = await env.DB.prepare(`SELECT code FROM pass_codes WHERE secret_hash = ?`).bind(await sha256Hex("claim:" + old)).first();
-    if (row) return ok({ data: { code: row.code } });
+    const hash = await sha256Hex("claim:" + old);
+    const row = await env.DB.prepare(`SELECT code, email FROM pass_codes WHERE secret_hash = ?`).bind(hash).first();
+    if (row) {
+      if (!row.email) await env.DB.prepare(`UPDATE pass_codes SET want_email = ?, at = ? WHERE secret_hash = ?`).bind(email, nowSec(), hash).run();
+      return ok({ data: { code: row.code, watch: maskEmail(email) } });
+    }
   }
   const code = passCode(), secret = randomHex(24);
-  await env.DB.prepare(`INSERT INTO pass_codes (code, email, secret_hash, at) VALUES (?, '', ?, ?)`)
-    .bind(code, await sha256Hex("claim:" + secret), nowSec()).run();
+  await env.DB.prepare(`INSERT INTO pass_codes (code, email, secret_hash, at, want_email) VALUES (?, '', ?, ?, ?)`)
+    .bind(code, await sha256Hex("claim:" + secret), nowSec(), email).run();
   await statAdd(env, "pass_claim", readCookie(request, "lref"));
-  return json(200, { ok: true, data: { code } }, { "Set-Cookie": cookieHeader(secret, 30 * 86400, PASS_CLAIM) });
+  return json(200, { ok: true, data: { code, watch: maskEmail(email) } }, { "Set-Cookie": cookieHeader(secret, 30 * 86400, PASS_CLAIM) });
 }
 
 /** POST /api/pass/redeem {code} — turn on a paid pass in this browser with its code. */
@@ -7955,6 +7974,12 @@ async function handleKofi(request, env) {
 
   await extendPass(env, email, data.from_name, PASS_DAYS);
   if (code) await env.DB.prepare(`UPDATE pass_codes SET email = ? WHERE code = ? AND (email = '' OR email = ?)`).bind(email, code, email).run();
+  // No message box on Ko-fi's membership checkout: the browsers waiting for a
+  // payment from this email (the newest three, from the last 3 days) get it.
+  await env.DB.prepare(
+    `UPDATE pass_codes SET email = ? WHERE code IN (
+       SELECT code FROM pass_codes WHERE email = '' AND want_email = ? AND at > ? ORDER BY at DESC LIMIT 3)`
+  ).bind(email, email, nowSec() - 3 * 86400).run();
   await statAdd(env, "pass_paid", "kofi");
   return ok({ pass: true });
 }
@@ -7986,21 +8011,38 @@ async function handleAdminPass(request, env) {
   return ok({ data: { code, email, until } });
 }
 
-/** /pass — buy or turn on the pass. Its own small page, strict CSP, no ads. */
-function handlePassPage() {
+/** /pass — buy or turn on the pass. Its own small page, strict CSP, no ads. Three steps (Jan 2027: "more straightforward, with links"). */
+function handlePassPage(env) {
+  const invite = discordInvite(env);
+  const discord = /^https:\/\/(discord\.gg|discord\.com\/invite)\/[\w-]+$/.test(invite) ? invite : "";
+  const help = discord ? `<a href="${attr(discord)}" target="_blank" rel="noopener noreferrer">Ask in the Discord</a>` : "Ask in the Discord";
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lucrit Pass · No ads, no steps · Lucrit Scripts</title>
 <meta name="description" content="Lucrit Pass: every script, executor and key without ads or sponsor steps, for $1.99 a month.">
 <link rel="canonical" href="https://lucritscripts.site/pass"><link rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/assets/css/pass.css"></head><body><main class="pass" data-pass>
-<p><a href="/">← Lucrit Scripts</a></p>
-<h1>Lucrit Pass</h1>
-<p class="pass__lead">Every script, executor and key, straight away. <b>No ads, no sponsor tabs, no unlock steps.</b></p>
-<ul class="pass__perks"><li>Get Script opens the code at once</li><li>Get Key makes your key with one press</li><li>No pop-ups, banners or sponsor tabs anywhere on the site</li><li>Supports new scripts and videos</li></ul>
-<section class="pass__box" data-state><p>Loading…</p></section>
-<details class="pass__have"><summary>Already paid? Turn it on with your code</summary>
-<form data-redeem><input name="code" placeholder="LUCRIT-PASS-XXXX-XXXX" autocomplete="off" required maxlength="40"><button type="submit">Turn on</button></form><p data-redeemmsg></p></details>
-<p class="pass__small">Paid through Ko-fi. Cancel any time on Ko-fi; the pass runs to the end of the month you paid for. Questions: ask in the Discord.</p>
+<nav class="pass__nav"><a href="/">← Back to Lucrit Scripts</a></nav>
+<header class="pass__head">
+  <h1>Lucrit Pass</h1>
+  <p class="pass__price">$1.99 <small>a month · cancel any time</small></p>
+  <ul class="pass__perks"><li>No ads or pop-ups</li><li>No unlock steps</li><li>Keys in one press</li></ul>
+</header>
+<section class="pass__box" data-state aria-live="polite"><p>Loading…</p></section>
+<section class="pass__help">
+  <h2>Help</h2>
+  <details><summary>I paid, but my pass isn't on</summary>
+    <p>Give it a minute, then refresh this page. Ko-fi has to tell us first.</p>
+    <p>Still off? Your Ko-fi email has to match the email in step 1. Press <b>Change email</b> in step 1, type the email on your Ko-fi receipt, and wait a moment. Still stuck? ${help} and send a picture of your Ko-fi receipt.</p></details>
+  <details data-havebox><summary>Turn it on on my phone or another browser</summary>
+    <p>Type the code from step 1 (it's also on this page in the browser you paid from).</p>
+    <form data-redeem><input name="code" placeholder="LUCRIT-PASS-XXXX-XXXX" autocomplete="off" required maxlength="40" aria-label="Pass code"><button type="submit">Turn on</button></form><p data-redeemmsg></p></details>
+  <details><summary>How do I cancel?</summary>
+    <p>With a Ko-fi account: open <a href="https://ko-fi.com/account/" target="_blank" rel="noopener noreferrer">Ko-fi → Account</a>, find <b>Subscriptions</b>, press the <b>⋯</b> next to Lucrit Scripts and pick <b>Don't Renew</b>.</p>
+    <p>Paid with PayPal and no Ko-fi account: open <a href="https://www.paypal.com/myaccount/autopay/" target="_blank" rel="noopener noreferrer">PayPal → Automatic payments</a>, pick <b>Ko-fi</b> and cancel it.</p>
+    <p>Your pass keeps working until the end of the month you paid for.</p></details>
+  <details><summary>What is my email used for?</summary>
+    <p>Only to match your Ko-fi payment to this browser. It isn't shown to anyone and you won't get emails from us.</p></details>
+</section>
 </main><script type="module" src="/assets/js/passpage.js"></script></body></html>`;
   return new Response(html, {
     headers: {
@@ -8389,7 +8431,7 @@ export default {
       if (url.pathname === "/adframe") return handleAdFrame(url);
       if (/^\/privacy\/?$/.test(url.pathname)) return harden(handlePrivacy());
       if (/^\/terms\/?$/.test(url.pathname)) return harden(handleTerms());
-      if (/^\/pass\/?$/.test(url.pathname)) return harden(handlePassPage());
+      if (/^\/pass\/?$/.test(url.pathname)) return harden(handlePassPage(env));
       // Google Search Console ownership file (31 Dec 2026). Served here, not as a
       // file, because Pages redirects *.html to the address without it.
       if (url.pathname === "/googlef09edfb9d16c6ac5.html")
