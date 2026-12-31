@@ -8052,6 +8052,47 @@ function handlePassPage(env) {
   });
 }
 
+/**
+ * /tt (also /links, /tiktok) — one page with every place to go, for TikTok,
+ * where a bio link isn't clickable until 1,000 followers (Jan 2027: "make a
+ * way the people on TikTok can go to our YT and website"). Short enough to
+ * type from a bio. Visitors are tagged as TikTok (`lref`) so the Money tab
+ * credits later visits and unlocks to it. Links come from the same settings
+ * as the unlock steps: the channel, its newest video, the Discord invite.
+ */
+async function handleLinksPage(env, url) {
+  const t = await socialTasks(env).catch(() => ({ youtubeChannel: DEFAULT_YT_CHANNEL, youtubeVideo: "", discord: discordInvite(env) }));
+  const src = url.pathname.replace(/\W/g, "") === "links" ? (/^[a-z]{2,12}$/.test(url.searchParams.get("ref") || "") ? url.searchParams.get("ref") : "links") : "tiktok";
+  const sub = t.youtubeChannel ? t.youtubeChannel + (t.youtubeChannel.includes("?") ? "&" : "?") + "sub_confirmation=1" : "";
+  const discord = /^https:\/\/(discord\.gg|discord\.com\/invite)\/[\w-]+$/.test(t.discord || "") ? t.discord : "";
+  const out = (href, cls, icon, title, note) => href ? `<a class="lk ${cls}" href="${attr(href)}"${href.startsWith("/") ? "" : ' target="_blank" rel="noopener noreferrer"'}>
+    <span class="lk__icon" aria-hidden="true">${icon}</span><span class="lk__text"><b>${title}</b><small>${note}</small></span><span class="lk__go" aria-hidden="true">›</span></a>` : "";
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lucrit Scripts · Links</title>
+<meta name="description" content="Free keyless Roblox scripts, the Lucrit Scripts YouTube channel and Discord, all in one place.">
+<link rel="canonical" href="https://lucritscripts.site/links"><link rel="icon" href="/favicon.ico">
+<meta property="og:title" content="Lucrit Scripts"><meta property="og:image" content="https://lucritscripts.site/assets/img/icon-512.png">
+<link rel="stylesheet" href="/assets/css/links.css"></head><body><main class="links">
+<img class="links__logo" src="/assets/img/icon-192.png" width="96" height="96" alt="">
+<h1>Lucrit Scripts</h1>
+<p class="links__lead">Free Roblox scripts and showcases 🔥</p>
+<nav class="links__list">
+${out(`/?ref=${src}`, "lk--site", "🎮", "Get free scripts", "lucritscripts.site · Blox Fruits and more")}
+${out(sub, "lk--yt", "▶", "YouTube: Lucrit Scripts", "Full showcases and how-tos · subscribe")}
+${out(t.youtubeVideo, "lk--video", "🎬", "Watch the newest video", "The latest script showcase")}
+${out(discord, "lk--discord", "💬", "Join the Discord", "New scripts first, help and giveaways")}
+${out(`/pass?ref=${src}`, "lk--pass", "⭐", "Lucrit Pass · $1.99/mo", "No ads and no unlock steps")}
+</nav>
+<p class="links__small">lucritscripts.site</p>
+</main></body></html>`;
+  const h = new Headers({
+    "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, must-revalidate",
+    "Content-Security-Policy": "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  });
+  h.append("Set-Cookie", `lref=${src}; Path=/; Secure; SameSite=Lax; Max-Age=${30 * 86400}`);
+  return new Response(html, { status: 200, headers: h });
+}
+
 /* ───────────────────────────────────────────── search engines (Oct 2026) ── */
 
 const attr = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;")
@@ -8432,6 +8473,7 @@ export default {
       if (/^\/privacy\/?$/.test(url.pathname)) return harden(handlePrivacy());
       if (/^\/terms\/?$/.test(url.pathname)) return harden(handleTerms());
       if (/^\/pass\/?$/.test(url.pathname)) return harden(handlePassPage(env));
+      if (/^\/(tt|links|tiktok)\/?$/i.test(url.pathname)) return harden(await handleLinksPage(env, url));
       // Google Search Console ownership file (31 Dec 2026). Served here, not as a
       // file, because Pages redirects *.html to the address without it.
       if (url.pathname === "/googlef09edfb9d16c6ac5.html")
