@@ -29,7 +29,7 @@ const R2 = {
 const jpg = execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=purple:s=1280x720", "-frames:v", "1", "-f", "mjpeg", "-"]);
 const mp3 = crypto.randomBytes(900001);
 const realFetch = globalThis.fetch;
-const S = { claude: [], openai: [], eleven: [], yt: [], fail: {}, privacy: "", feed: "", got: Buffer.alloc(0), dropAt: 0, oembed: 200 };
+const S = { claude: [], openai: [], eleven: [], yt: [], fail: {}, privacy: "", feed: "", got: Buffer.alloc(0), dropAt: 0, oembed: 200, dc: [] };
 const J = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json", ...h } });
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url), body = typeof init.body === "string" ? init.body : null;
@@ -54,6 +54,14 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.includes("/youtube/v3/videos?")) return J({ items: [{ status: { uploadStatus: "processed", privacyStatus: S.privacy || "public" }, snippet: { title: "T" } }] });
   if (u.startsWith("https://www.youtube.com/oembed")) return J({ title: "T" }, S.oembed);
   if (u.startsWith("https://www.youtube.com/feeds")) return S.feed ? new Response(S.feed) : new Response("", { status: 500 });
+  if (u.startsWith("https://discord.com/api/v10/")) {
+    const path = u.slice("https://discord.com/api/v10".length), method = init.method || "GET";
+    S.dc.push({ method, path, body: body ? JSON.parse(body) : null });
+    if (path === "/guilds/G1/channels" && method === "GET") return J([{ id: "c-rules", type: 0, name: "rules" }, { id: "c-general", type: 0, name: "💬・general" }, { id: "c-voice", type: 2, name: "general" }]);
+    if (path === "/guilds/G1/channels") return J({ id: "c-new" + S.dc.length, type: 0 });
+    if (/\/messages$/.test(path)) return J({ id: "m" + S.dc.length });
+    return J({});
+  }
   return realFetch(url, init);
 };
 
@@ -278,10 +286,24 @@ const o = S.yt.find((x) => x[0] === "open")[1];
 check("sent with his title, visibility, AI label, not for kids", o.snippet.title === p.ytTitle && o.status.privacyStatus === "public" && o.status.containsSyntheticMedia === true && o.status.selfDeclaredMadeForKids === false && o.snippet.tags.length === 1);
 check("with the approved thumbnail", S.yt.some((x) => x[0] === "thumb" && x[1].includes("NEWvideo123") && x[2] === "image/jpeg"));
 check("URL saved", p.youtubeUrl === "https://youtu.be/NEWvideo123" && p.youtubeId === "NEWvideo123");
+env.DISCORD_BOT_TOKEN = "bot-test"; env.DISCORD_GUILD_ID = "G1";
+const general = () => S.dc.filter((x) => x.method === "POST" && x.path === "/channels/c-general/messages");
 S.privacy = "private"; await tick();
 check("locked to private by YouTube: said plainly", st("published").state === "failed" && /hasn't reviewed/.test(st("published").error));
+check("…and #general hears nothing yet", general().length === 0);
 S.privacy = "public"; await run("retry"); await tick(); await tick();
 check("both pages checked: Published, with only the Shorts left", p.stages.slice(0, 14).every((s) => s.state === "completed") && st("shorts").state === "waiting" && p.group === "active");
+{
+  const g = general(), m = g[0]?.body || {};
+  const btn = m.components?.[0]?.components || [];
+  check("#general gets one post once it's live (found by name: 💬・general)", g.length === 1, JSON.stringify(S.dc.map((x) => x.method + " " + x.path)));
+  check("…pinging @everyone, with the like / comment / subscribe ask", /^@everyone\n/.test(m.content) && /Like the video/.test(m.content) && /Drop a comment/.test(m.content) && /Subscribe/.test(m.content) && m.allowed_mentions?.parse?.includes("everyone"), m.content);
+  check("…the video link, and buttons for the script (tagged ?ref=discord) and the video", m.content.includes("https://youtu.be/NEWvideo123")
+    && btn.some((b) => b.label === "🔗 Get Script" && /\/creations\/.+\?ref=discord$/.test(b.url)) && btn.some((b) => b.url === "https://youtu.be/NEWvideo123"), JSON.stringify(btn));
+  check("…and no channel was made", !S.dc.some((x) => x.method === "POST" && x.path === "/guilds/G1/channels" && x.body?.name === "general"));
+}
+await run("retry"); await tick();
+check("checking again doesn't post twice", general().length === 1);
 check("the site's unlock step shows it right away", (await call("GET", "/api/config", undefined, "")).data.social.youtubeVideo.endsWith("NEWvideo123"));
 check("a published video is final", (await save({ yt_title: "y" })).status === 400 && (await save({ notes: "Did well" })).ok && (await run("redo", { stage: "thumbnail" })).status === 400);
 
@@ -325,6 +347,7 @@ console.log("\nPicked ahead: no approvals");
   check("the finished video needs no approval either", q.approvedAt > 0 && q.visibility === "public" && !q.stages.some((s) => s.state === "review"), JSON.stringify(q.stages.slice(8)));
   check("changing something approved doesn't bring the button back", (await qfill({ yt_title: "Ahead 2" })).ok && (await see(await hi(Q + "/run", { action: "tick" }))).ok && q.approvedAt > 0);
   await see(await hi(Q + "/link", { url: "https://youtu.be/AHEADvid001" })); await see(await hi(Q + "/run", { action: "tick" }));
+  check("a second video gets its own #general post", general().length === 2 && general()[1].body.content.includes("AHEADvid001"));
   check("the link finishes it, up to the Shorts", q.youtubeUrl.endsWith("AHEADvid001") && qst("published").state === "completed" && qst("shorts").state === "waiting", JSON.stringify(q.stages.slice(11)));
   check("its plan is final once it's up", (await call("POST", Q, { rev: q.rev, plan: { auto: false } })).status === 400);
   const ask = (await make({ auto: false, video: "public" }, { script_code: LUA + "\n--2" })).data;
