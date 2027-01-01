@@ -5445,6 +5445,72 @@ async function feedLine(env, name, text) {
   });
 }
 
+/**
+ * The server's #general, found by name and never created: "general",
+ * "general-chat", "💬・general" all count; an exact "general" wins. Remembered
+ * like the other named channels.
+ */
+async function generalChannel(env) {
+  if (!botOn(env)) return null;
+  const known = await env.DB.prepare(`SELECT channel_id FROM game_channels WHERE game_slug = '~general'`).first().catch(() => null);
+  if (known?.channel_id) return known.channel_id;
+  const channels = await bot(env, `/guilds/${env.DISCORD_GUILD_ID}/channels`);
+  if (!Array.isArray(channels)) return null;
+  const text = channels.filter((c) => c.type === 0);
+  const plain = (c) => String(c.name || "").toLowerCase().replace(/[^a-z]/g, "");
+  const found = text.find((c) => c.name === "general") || text.find((c) => plain(c) === "general")
+    || text.find((c) => plain(c).startsWith("general")) || text.find((c) => plain(c).includes("general"));
+  if (!found) return null;
+  await env.DB.prepare(
+    `INSERT INTO game_channels (game_slug, game_name, channel_id, at) VALUES ('~general', 'general', ?, ?)
+     ON CONFLICT(game_slug) DO UPDATE SET channel_id = excluded.channel_id`
+  ).bind(found.id, nowSec()).run().catch(() => {});
+  return found.id;
+}
+
+/**
+ * Jan 2027 ("everytime we publish a script it sends it to the general chat on
+ * discord, and tell everyone go support and like the video and comment"): once
+ * a Studio video and its script page are both live and the video is public,
+ * #general gets one post, pinging @everyone (his choice), with the video and
+ * the script. Once per video: the claim is saved before sending, and given back
+ * if Discord didn't take it, so the next check tries again.
+ */
+async function announceVideoGeneral(env, row) {
+  if (!botOn(env) || !/^https:\/\/(youtu\.be|www\.youtube\.com)\//.test(row.youtube_url || "")) return false;
+  const key = "discord:general:" + row.id;
+  if (await cacheGet(env, key)) return false;
+  const channel = await generalChannel(env);
+  if (!channel) return false;
+  await cachePut(env, key, { at: nowSec() }, 10 * 365 * 86400);
+  const name = [row.game, row.script_name].map((x) => clip(x, 60)).filter(Boolean).join(" · ") || clip(row.name, 80);
+  const script = /^https:\/\//.test(row.listing_url || "")
+    ? row.listing_url + (row.listing_url.includes("?") ? "&" : "?") + "ref=discord" : "";
+  const content = [
+    "@everyone",
+    "🚨 **NEW VIDEO + SCRIPT JUST DROPPED!** 🚨",
+    "",
+    `**${name}**${row.keyless === "yes" ? " (KEYLESS)" : ""}`,
+    "",
+    "Go show some love 🙏",
+    "👍 Like the video",
+    "💬 Drop a comment",
+    "🔔 Subscribe if you haven't yet",
+    "",
+    `▶ ${row.youtube_url}`,
+  ].join("\n");
+  const buttons = [
+    ...(script ? [{ type: 2, style: 5, label: "🔗 Get Script", url: script }] : []),
+    { type: 2, style: 5, label: "▶ Watch the Video", url: row.youtube_url },
+  ];
+  const sent = await bot(env, `/channels/${channel}/messages`, {
+    method: "POST",
+    body: { content: clip(content, 1900), components: [{ type: 1, components: buttons }], allowed_mentions: { parse: ["everyone"] } },
+  });
+  if (!sent?.id) { await cachePut(env, key, null, 1); return false; }
+  return true;
+}
+
 /* ------------------------------------------------------------ the gate */
 
 /**
@@ -6967,7 +7033,7 @@ async function ytDoUpload(env, row, files, step) {
 }
 
 /* 14 ── both pages, right now. */
-async function ytDoPublished(env, row, files, step) {
+async function ytDoPublished(env, row, files, step, ctx) {
   const plan = ytPlan(row);
   if (plan.auto && plan.video === "schedule" && plan.at > nowSec()) throw new YtWait("It's on YouTube and goes public at the time you picked");
   await step("Checking both pages", 50);
@@ -6994,6 +7060,11 @@ async function ytDoPublished(env, row, files, step) {
     await cachePut(env, `ytlatest:${DEFAULT_YT_CHANNEL_ID}:last`, v, 10 * 365 * 86400);
   }
   if (!listing.ok || !youtube.ok) throw new Error([listing, youtube].filter((x) => !x.ok).map((x) => x.note).join("; "));
+  // Both live: tell #general (once; a Discord hiccup never fails this stage).
+  if (!["private", "unlisted"].includes(row.visibility)) {
+    const job = announceVideoGeneral(env, row).catch((e) => console.warn("discord general failed", e?.message));
+    if (ctx?.waitUntil) ctx.waitUntil(job); else await job;
+  }
   return {};
 }
 
