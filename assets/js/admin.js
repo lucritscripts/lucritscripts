@@ -87,6 +87,7 @@ export function createAdminPage({ onChanged } = {}) {
   const selected = new Set();
   let scriptRows = [];       // last list drawn, for bulk actions
   let codeOpen = null;       // { id, title, code, link } — a script's code shown under its row
+  let generalOpen = null;    // { id, title, game, keyless, video, lastAt, ready, ping } — the #general post box
   let madeKey = null;        // { id, expiresAt } — the key "Make key" just made
 
   // Keys tab state (keys live in Firebase, not D1 — see keysadmin.js).
@@ -483,6 +484,51 @@ export function createAdminPage({ onChanged } = {}) {
       </tr>`;
   }
 
+  /**
+   * Jan 2027: "a part on the admin page where I can choose manually if I want a
+   * script sent to the discord through the general telling people to support
+   * it … with any script". The server writes the real message; this preview
+   * says the same thing.
+   */
+  function generalPreview(g) {
+    const name = [g.game, g.title].filter(Boolean).join(" · ") + (g.keyless ? " (KEYLESS)" : "");
+    const v = (g.video || "").trim();
+    return [
+      ...(g.ping ? ["@everyone"] : []),
+      v ? "🚨 NEW VIDEO + SCRIPT JUST DROPPED! 🚨" : "🔥 GO SUPPORT THIS SCRIPT! 🔥", "", name, "", "Go show some love 🙏",
+      ...(v ? ["👍 Like the video", "💬 Drop a comment", "🔔 Subscribe if you haven't yet", "", "▶ " + v]
+        : ["❤️ Give it a like on the site", "💬 Tell us how it works right here", "🔔 Subscribe on YouTube: youtube.com/@LucritScripts"]),
+      "", v ? "[🔗 Get Script]  [▶ Watch the Video]" : "[🔗 Get Script]",
+    ].join("\n");
+  }
+
+  function generalRow(g) {
+    const when = g.lastAt ? new Date(g.lastAt * 1000).toLocaleString() : "";
+    return `
+      <tr class="adm__editor" data-script="${esc(g.id)}" data-generalrow>
+        <td colspan="6">
+          <p class="adm__edhead"><b>Post “${esc(g.title || "")}” in #general</b>
+            <span class="muted">Asks the server to go support it.</span></p>
+          ${g.ready ? "" : `<p class="note note--warn">The Discord bot isn't set up on the site, so this can't be sent.</p>`}
+          ${when ? `<p class="note">Already posted in #general on ${esc(when)}. Sending again posts it again.</p>` : ""}
+          <label class="field" style="display:block;margin:8px 0">
+            <span>YouTube video (optional)${g.studio ? " · filled in from the Studio" : ""}</span>
+            <input class="input" type="url" data-genvideo value="${esc(g.video || "")}" placeholder="https://youtu.be/… leave blank if it has no video" style="width:100%">
+          </label>
+          <label style="display:flex;gap:8px;align-items:center;margin:6px 0">
+            <input type="checkbox" data-genping${g.ping ? " checked" : ""}> Ping @everyone
+          </label>
+          <p class="muted" style="margin:8px 0 4px">What they'll see:</p>
+          <pre class="adm__code" data-genpreview>${esc(generalPreview(g))}</pre>
+          <p class="muted" data-genmsg>${esc(g.msg || "")}</p>
+          <div class="gate__actions" style="justify-content:flex-start;margin-top:10px">
+            <button class="btn btn--primary btn--sm" data-adminact="sendgeneral"${g.ready ? "" : " disabled"}>📣 Send to #general</button>
+            <button class="btn btn--ghost btn--sm" data-adminact="closegeneral">Cancel</button>
+          </div>
+        </td>
+      </tr>`;
+  }
+
   function scriptsTable(rows) {
     scriptRows = rows;
     for (const id of [...selected]) if (!rows.some((r) => r.id === id)) selected.delete(id);
@@ -524,6 +570,7 @@ export function createAdminPage({ onChanged } = {}) {
               <td class="adm__acts">
                 ${s.removed ? "" : `<a class="btn btn--ghost btn--xs" target="_blank" rel="noopener"
                    href="/creations/${encodeURIComponent(s.author)}/${encodeURIComponent(s.slug || "")}">View ↗</a>`}
+                ${s.removed ? "" : `<button class="btn btn--ghost btn--xs" data-adminact="general" title="Post it in the Discord's #general, asking people to support it">${generalOpen?.id === s.id ? "Close #general" : "📣 #general"}</button>`}
                 <button class="btn btn--primary btn--xs" data-adminact="getcode">${codeOpen?.id === s.id ? "Hide code" : "Get code"}</button>
                 <button class="btn btn--ghost btn--xs" data-adminact="labels">Labels${s.labels?.length ? ` (${s.labels.length})` : ""}</button>
                 <button class="btn btn--ghost btn--xs" data-adminact="verify"
@@ -543,7 +590,8 @@ export function createAdminPage({ onChanged } = {}) {
               </td>
             </tr>
             ${editing === s.id ? labelEditor(s) : ""}
-            ${codeOpen?.id === s.id ? codeRow(codeOpen) : ""}`).join("")}
+            ${codeOpen?.id === s.id ? codeRow(codeOpen) : ""}
+            ${generalOpen?.id === s.id ? generalRow(generalOpen) : ""}`).join("")}
         </tbody>
       </table>
       <p class="muted">A script stays on the site until it is taken down here, or its
@@ -889,6 +937,13 @@ export function createAdminPage({ onChanged } = {}) {
   }
 
   sheet.body.addEventListener("input", (e) => {
+    if (generalOpen && e.target.closest("[data-genvideo], [data-genping]")) {
+      generalOpen.video = $("[data-genvideo]", sheet.body)?.value || "";
+      generalOpen.ping = Boolean($("[data-genping]", sheet.body)?.checked);
+      const pre = $("[data-genpreview]", sheet.body);
+      if (pre) pre.textContent = generalPreview(generalOpen);
+      return;
+    }
     if (e.target.closest("[data-keyq]")) {
       keyQuery = e.target.value;
       const body = $("[data-keysbody]", sheet.body);
@@ -1126,6 +1181,33 @@ export function createAdminPage({ onChanged } = {}) {
     if (act === "labels") { editing = editing === scriptId ? null : scriptId; panel(); return; }
     if (act === "closeeditor") { editing = null; panel(); return; }
     if (act === "closecode") { codeOpen = null; panel(); return; }
+    if (act === "closegeneral") { generalOpen = null; panel(); return; }
+    if (act === "general") {
+      if (generalOpen?.id === scriptId) { generalOpen = null; panel(); return; }
+      btn.disabled = true; btn.textContent = "Loading…";
+      const r = await get(`/api/admin/discord/general?id=${encodeURIComponent(scriptId)}`);
+      if (!r.ok) { toast(r.error || "Couldn't load it", "warn"); btn.disabled = false; btn.textContent = "📣 #general"; return; }
+      const row = scriptRows.find((x) => x.id === scriptId) || {};
+      generalOpen = { id: scriptId, title: r.data.title || row.title, game: r.data.game || row.game, keyless: Boolean(r.data.keyless),
+        video: r.data.video || "", studio: Boolean(r.data.video), lastAt: r.data.lastAt, ready: r.data.ready, ping: true, msg: "" };
+      panel();
+      return;
+    }
+    if (act === "sendgeneral" && generalOpen) {
+      generalOpen.video = $("[data-genvideo]", sheet.body)?.value.trim() || "";
+      generalOpen.ping = Boolean($("[data-genping]", sheet.body)?.checked);
+      btn.disabled = true; btn.textContent = "Sending…";
+      const r = await send("/api/admin/discord/general", "POST", { id: generalOpen.id, videoUrl: generalOpen.video, ping: generalOpen.ping });
+      if (!r.ok) {
+        btn.disabled = false; btn.textContent = "📣 Send to #general";
+        const m = $("[data-genmsg]", sheet.body); if (m) m.textContent = r.error || "That didn't send.";
+        return;
+      }
+      toast(`Posted “${generalOpen.title}” in #general`);
+      generalOpen = null;
+      panel();
+      return;
+    }
     if (act === "getcode") {
       if (codeOpen?.id === scriptId) { codeOpen = null; panel(); return; }
       btn.disabled = true; btn.textContent = "Loading…";
