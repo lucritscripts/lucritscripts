@@ -5477,38 +5477,110 @@ async function generalChannel(env) {
  * if Discord didn't take it, so the next check tries again.
  */
 async function announceVideoGeneral(env, row) {
-  if (!botOn(env) || !/^https:\/\/(youtu\.be|www\.youtube\.com)\//.test(row.youtube_url || "")) return false;
+  if (!botOn(env) || !YT_VIDEO_RE.test(row.youtube_url || "")) return false;
   const key = "discord:general:" + row.id;
   if (await cacheGet(env, key)) return false;
   const channel = await generalChannel(env);
   if (!channel) return false;
   await cachePut(env, key, { at: nowSec() }, 10 * 365 * 86400);
   const name = [row.game, row.script_name].map((x) => clip(x, 60)).filter(Boolean).join(" · ") || clip(row.name, 80);
-  const script = /^https:\/\//.test(row.listing_url || "")
-    ? row.listing_url + (row.listing_url.includes("?") ? "&" : "?") + "ref=discord" : "";
-  const content = [
-    "@everyone",
-    "🚨 **NEW VIDEO + SCRIPT JUST DROPPED!** 🚨",
-    "",
-    `**${name}**${row.keyless === "yes" ? " (KEYLESS)" : ""}`,
-    "",
-    "Go show some love 🙏",
-    "👍 Like the video",
-    "💬 Drop a comment",
-    "🔔 Subscribe if you haven't yet",
-    "",
-    `▶ ${row.youtube_url}`,
-  ].join("\n");
-  const buttons = [
-    ...(script ? [{ type: 2, style: 5, label: "🔗 Get Script", url: script }] : []),
-    { type: 2, style: 5, label: "▶ Watch the Video", url: row.youtube_url },
-  ];
+  const scriptUrl = /^https:\/\//.test(row.listing_url || "") ? row.listing_url : "";
   const sent = await bot(env, `/channels/${channel}/messages`, {
-    method: "POST",
-    body: { content: clip(content, 1900), components: [{ type: 1, components: buttons }], allowed_mentions: { parse: ["everyone"] } },
+    method: "POST", body: generalMessage({ name, keyless: row.keyless === "yes", videoUrl: row.youtube_url, scriptUrl, ping: true }),
   });
   if (!sent?.id) { await cachePut(env, key, null, 1); return false; }
+  if (row.listing_id) await cachePut(env, "discord:general:s:" + row.listing_id, { at: nowSec(), video: row.youtube_url }, 10 * 365 * 86400);
   return true;
+}
+
+const YT_VIDEO_RE = /^https:\/\/(youtu\.be\/[\w-]{6,}|(www\.|m\.)?youtube\.com\/(watch\?v=[\w-]{6,}|shorts\/[\w-]{6,}))[\w?&=.-]*$/;
+
+/**
+ * The #general "go support it" post, for the automatic one and the admin's
+ * manual one alike. With a video: like, comment, subscribe on it. Without:
+ * like the script on the site, say how it works, subscribe on YouTube.
+ */
+function generalMessage({ name, keyless, videoUrl, scriptUrl, ping }) {
+  const script = scriptUrl ? scriptUrl + (scriptUrl.includes("?") ? "&" : "?") + "ref=discord" : "";
+  const lines = [
+    ...(ping ? ["@everyone"] : []),
+    videoUrl ? "🚨 **NEW VIDEO + SCRIPT JUST DROPPED!** 🚨" : "🔥 **GO SUPPORT THIS SCRIPT!** 🔥",
+    "",
+    `**${name}**${keyless ? " (KEYLESS)" : ""}`,
+    "",
+    "Go show some love 🙏",
+    ...(videoUrl
+      ? ["👍 Like the video", "💬 Drop a comment", "🔔 Subscribe if you haven't yet", "", `▶ ${videoUrl}`]
+      : ["❤️ Give it a like on the site", "💬 Tell us how it works right here", `🔔 Subscribe on YouTube: <${DEFAULT_YT_CHANNEL}>`]),
+  ];
+  const buttons = [
+    ...(script ? [{ type: 2, style: 5, label: "🔗 Get Script", url: script }] : []),
+    ...(videoUrl ? [{ type: 2, style: 5, label: "▶ Watch the Video", url: videoUrl }] : []),
+  ];
+  return {
+    content: clip(lines.join("\n"), 1900),
+    ...(buttons.length ? { components: [{ type: 1, components: buttons }] } : {}),
+    allowed_mentions: { parse: ping ? ["everyone"] : [] },
+  };
+}
+
+/** The script, its author and its Studio video, for the admin's #general post. */
+async function generalScript(env, id) {
+  const row = await env.DB.prepare(
+    `SELECT s.id, s.title, s.game, s.keyless, s.removed, u.username FROM scripts s JOIN users u ON u.id = s.author_id WHERE s.id = ?`
+  ).bind(id).first().catch(() => null);
+  if (!row) return null;
+  let video = "";
+  try {
+    const p = await env.DB.prepare(`SELECT youtube_url FROM yt_projects WHERE listing_id = ? AND youtube_url != '' ORDER BY updated_at DESC LIMIT 1`).bind(id).first();
+    if (YT_VIDEO_RE.test(p?.youtube_url || "")) video = p.youtube_url;
+  } catch { /* no Studio yet */ }
+  return { ...row, video, url: `${siteOf(env)}/creations/${encodeURIComponent(row.username)}/${encodeURIComponent(String(row.id).replace(/^s_/, ""))}` };
+}
+
+/**
+ * GET /api/admin/discord/general?id= — what the post would say: the Studio
+ * video if the script has one, and when it last went to #general.
+ */
+async function handleAdminGeneralGet(request, env) {
+  const admin = await requireAdmin(request, env);
+  if (admin instanceof Response) return admin;
+  const id = new URL(request.url).searchParams.get("id") || "";
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) return bad(400, "Which script?");
+  const sc = await generalScript(env, id);
+  if (!sc) return bad(404, "That script doesn't exist.");
+  const last = await cacheGet(env, "discord:general:s:" + id);
+  return ok({ data: { ready: botOn(env), video: sc.video, lastAt: last?.at || 0, title: sc.title, game: sc.game, keyless: Boolean(sc.keyless) } });
+}
+
+/**
+ * POST /api/admin/discord/general {id, videoUrl?, ping} — Jan 2027: "a part on
+ * the admin page where I can choose manually if I want a script sent to the
+ * discord through the general telling people to support it … with any script".
+ */
+async function handleAdminGeneralPost(request, env) {
+  const admin = await requireAdmin(request, env);
+  if (admin instanceof Response) return admin;
+  const body = await request.json().catch(() => ({}));
+  const id = String(body.id || "");
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) return bad(400, "Which script?");
+  const videoUrl = String(body.videoUrl || "").trim();
+  if (videoUrl && !YT_VIDEO_RE.test(videoUrl)) return bad(400, "That isn't a YouTube video link. Leave it blank, or paste a youtu.be or youtube.com/watch link.");
+  if (!botOn(env)) return bad(503, "The Discord bot isn't set up on the site.");
+  const sc = await generalScript(env, id);
+  if (!sc) return bad(404, "That script doesn't exist.");
+  if (sc.removed) return bad(400, "That script is taken down. Restore it first.");
+  if (!(await underLimit(env, "general:admin", 30, 3600))) return bad(429, "That's a lot of posts for one hour. Give #general a break and try later.");
+  const channel = await generalChannel(env);
+  if (!channel) return bad(404, "The server has no #general text channel.");
+  const name = [sc.game, sc.title].map((x) => clip(x, 60)).filter(Boolean).join(" · ");
+  const sent = await bot(env, `/channels/${channel}/messages`, {
+    method: "POST", body: generalMessage({ name, keyless: Boolean(sc.keyless), videoUrl, scriptUrl: sc.url, ping: body.ping !== false }),
+  });
+  if (!sent?.id) return bad(502, "Discord didn't take the message. Try again in a minute.");
+  const at = nowSec();
+  await cachePut(env, "discord:general:s:" + id, { at, video: videoUrl }, 10 * 365 * 86400);
+  return ok({ data: { at } });
 }
 
 /* ------------------------------------------------------------ the gate */
@@ -7635,6 +7707,8 @@ const ROUTES = {
   "POST /api/csp": handleCspReport,
   "GET  /api/admin/social": handleAdminSocialGet,
   "GET  /api/admin/money": handleAdminMoney,
+  "GET  /api/admin/discord/general": handleAdminGeneralGet,
+  "POST /api/admin/discord/general": handleAdminGeneralPost,
   "POST /api/admin/pass": handleAdminPass,
   "POST /api/ev": handleStatEvent,
   "GET  /api/pass": handlePassGet,
